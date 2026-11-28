@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title><%= title || 'Fees & Payments | Pastors LMS' %></title>
+  <link rel="stylesheet" href="/css/global.css?v=<%= locals.assetVersion || '3' %>">
+  <link rel="stylesheet" href="/css/dashboard.css?v=<%= locals.assetVersion || '3' %>">
+  <link rel="stylesheet" href="/css/admin.css?v=<%= locals.assetVersion || '3' %>">
+  <link rel="stylesheet" href="/css/footer.css?v=<%= locals.assetVersion || '3' %>">
+  <link rel="icon" type="image/x-icon" href="/images/favicon.ico">
+</head>
+<body class="app-container">
+  <%- include('partials/header') %>
+
+  <main class="main-content academics-page">
+    <div class="admin-topbar">
+      <div>
+        <h1 class="admin-title">Term Fees &amp; Payments</h1>
+        <p class="admin-subtitle">
+          Check your term fee status, view M-Pesa payment steps, and submit your receipt code for Registrar confirmation.
+        </p>
+      </div>
+      <div class="admin-actions">
+        <% if (!feeState.locked) { %>
+          <a href="/courses" class="btn btn-primary" id="btnFeesToCourses">Open My Courses</a>
+        <% } %>
+        <a href="/" class="btn btn-secondary" id="btnFeesToDashboard">Dashboard</a>
+        <a href="/logout" class="btn btn-outline" id="btnFeesSignOut">Sign Out</a>
+      </div>
+    </div>
+
+    <% if (success) { %>
+      <div class="alert alert-success" role="status"><%= success %></div>
+    <% } %>
+    <% if (error) { %>
+      <div class="alert alert-danger" role="alert"><%= error %></div>
+    <% } %>
+
+    <% const acc = feeState.account || {}; const set = feeState.settings || {}; %>
+
+    <!-- Clear Status Banner -->
+    <% if (feeState.locked || wasRedirectedLocked) { %>
+      <section class="low-att-alert-banner" id="feeLockBanner" role="alert">
+        <div>
+          <strong>Study Materials Paused (<%= feeState.statusLabel %>):</strong>
+          <% if (feeState.reason === 'pending') { %>
+            Your payment code (<strong><%= acc.payment_reference %></strong>) is being checked by the Registrar. Your coursework is safe and will unlock once verified.
+          <% } else if (feeState.reason === 'blocked') { %>
+            The Registrar has paused access to course materials for now. Please submit your payment below or reach out on WhatsApp for help.
+          <% } else { %>
+            Your lessons, quizzes, library, and timetable are paused until your <strong><%= acc.amount_due || set.term_fee_amount %></strong> fee is confirmed. Your progress is safe.
+          <% } %>
+          <% if (acc.admin_note) { %>
+            <div class="fee-banner-note">Registrar note: <%= acc.admin_note %></div>
+          <% } %>
+        </div>
+      </section>
+    <% } else if (acc.status === 'paid' || acc.status === 'exempt') { %>
+      <section class="alert alert-success" id="feeClearedBanner" role="status">
+        <strong>Fees Cleared (<%= feeState.statusLabel %>):</strong> Thank you! You have full access to all your courses, library materials, and live timetable.
+      </section>
+    <% } else if (acc.status === 'pending') { %>
+      <section class="fee-reminder-banner" id="feePendingBanner" role="status">
+        <strong>Payment Being Checked:</strong> We have your receipt code <strong><%= acc.payment_reference %></strong>. The Registrar will confirm it shortly.
+      </section>
+    <% } %>
+
+    <!-- Summary Cards -->
+    <section class="fee-summary-grid" id="feeSummaryGrid">
+      <div class="info-card">
+        <strong>Fee Status</strong>
+        <div class="fee-metric-wrap">
+          <span class="fee-status-badge fee-<%= acc.status %>" id="studentFeeStatusBadge"><%= feeState.statusLabel %></span>
+        </div>
+      </div>
+      <div class="info-card">
+        <strong>Term Fee Amount</strong>
+        <div class="metric-big"><%= acc.amount_due || set.term_fee_amount %></div>
+      </div>
+      <div class="info-card">
+        <strong>Academic Term</strong>
+        <div class="metric-big"><%= feeState.termCode %></div>
+      </div>
+      <div class="info-card">
+        <strong>Student ID (Account Ref)</strong>
+        <div class="metric-big"><%= user.student_id || user.username %></div>
+      </div>
+    </section>
+
+    <!-- Payment Steps + Submission Form -->
+    <div class="academics-top-grid admin-section-spaced">
+      <section class="admin-surface fee-instructions-card" id="feeInstructionsCard">
+        <h2>Step 1: How to Pay Your Term Fee</h2>
+        <ol class="fee-steps-list">
+          <% if (set.paybill_number) { %>
+            <li>Open M-Pesa and choose <strong>Paybill / Till: <%= set.paybill_number %></strong>.</li>
+          <% } else { %>
+            <li>Pay <strong><%= acc.amount_due || set.term_fee_amount %></strong> via the official IDA M-Pesa Paybill or Bank account shared by the Registrar.</li>
+          <% } %>
+          <li><%= set.account_instructions || 'Use your Student ID as the account number.' %> (Your ID: <strong><%= user.student_id || user.username %></strong>)</li>
+          <li>Enter the M-Pesa SMS confirmation code in Step 2 on this page so the Registrar can unlock your classes quickly.</li>
+        </ol>
+        <% if (registrarWaUrl) { %>
+          <a href="<%= registrarWaUrl %>" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" id="btnFeesWhatsAppRegistrar">
+            Need Help? Message Registrar on WhatsApp
+          </a>
+        <% } %>
+      </section>
+
+      <section class="admin-surface" id="feeSubmitSection">
+        <h2>Step 2: Enter Your Payment Code</h2>
+        <% if (acc.status === 'paid' || acc.status === 'exempt') { %>
+          <p class="lecturer-subtitle">Your fees for <strong><%= feeState.termCode %></strong> are already cleared. No further payment is needed.</p>
+          <% if (acc.payment_reference) { %>
+            <p>Confirmed Receipt Code: <strong><%= acc.payment_reference %></strong></p>
+          <% } %>
+        <% } else { %>
+          <form method="POST" action="/fees/submit" class="fee-submit-stack" id="feePaymentForm">
+            <div>
+              <label class="form-label" for="feeMethodSelect">Payment Method *</label>
+              <select id="feeMethodSelect" name="payment_method" class="form-input" required>
+                <option value="M-Pesa" <%= acc.payment_method === 'M-Pesa' ? 'selected' : '' %>>M-Pesa</option>
+                <option value="Airtel Money" <%= acc.payment_method === 'Airtel Money' ? 'selected' : '' %>>Airtel Money</option>
+                <option value="Bank Deposit" <%= acc.payment_method === 'Bank Deposit' ? 'selected' : '' %>>Bank Deposit</option>
+                <option value="Cash at IDA Office" <%= acc.payment_method === 'Cash at IDA Office' ? 'selected' : '' %>>Cash at IDA Office</option>
+              </select>
+            </div>
+            <div>
+              <label class="form-label" for="feeRefInput">M-Pesa / Receipt Code *</label>
+              <input type="text" id="feeRefInput" name="payment_reference" class="form-input" value="<%= acc.payment_reference || '' %>" placeholder="e.g. SKL4H7XQ2P" autocomplete="off" required>
+            </div>
+            <button type="submit" class="btn btn-primary" id="btnSubmitFeePayment">Submit Payment Code for Confirmation</button>
+          </form>
+        <% } %>
+      </section>
+    </div>
+
+    <!-- Payment Activity History -->
+    <section class="admin-surface admin-section-spaced" id="feeHistorySection">
+      <h2>Payment &amp; Verification History</h2>
+      <% if (!acc.history || acc.history.length === 0) { %>
+        <div class="empty-state">No payment codes submitted yet for this term.</div>
+      <% } else { %>
+        <div class="admin-table-wrap">
+          <table class="admin-table" id="feeHistoryTable">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Action</th>
+                <th>Status</th>
+                <th>Details</th>
+              </tr>
+            </thead>
+            <tbody>
+              <% acc.history.forEach(item => { %>
+                <tr>
+                  <td><%= String(item.at || '').slice(0, 16).replace('T', ' ') %> UTC</td>
+                  <td><%= item.action === 'submitted' ? 'Code Submitted' : 'Registrar Update' %></td>
+                  <td><span class="fee-status-badge fee-<%= item.status %>"><%= item.status %></span></td>
+                  <td><%= item.reference ? ('Ref: ' + item.reference) : (item.note || ('By ' + (item.by || 'Registrar'))) %></td>
+                </tr>
+              <% }) %>
+            </tbody>
+          </table>
+        </div>
+      <% } %>
+    </section>
+  </main>
+
+  <%- include('partials/footer') %>
+</body>
+</html>

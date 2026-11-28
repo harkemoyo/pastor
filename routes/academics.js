@@ -5,6 +5,7 @@ const path = require('path');
 const { requireAuth, requireTeacher, requireAdmin } = require('../middleware/auth');
 const { supabaseAdmin } = require('../config/supabase');
 const { getTeacherAssignments, findTeacherByUsername, formatWhatsAppDigits } = require('../utils/instructors');
+const { getTeacherCohortScopes, studentInCohortScope } = require('../utils/registrar-store');
 const {
   getCourseModulesWithTopics,
   getQuizDefinition
@@ -513,6 +514,8 @@ router.get('/teacher/grading', requireTeacher, async (req, res) => {
 
   let allowedCourseIds = new Set();
   let allowedModulePairs = new Set(); // "courseId:moduleId"
+  const globalLecturerCourseIds = new Set();
+  const cohortScopes = isStaffAdmin ? new Map() : getTeacherCohortScopes(user.username);
 
   if (isStaffAdmin) {
     allCourses.forEach(c => {
@@ -522,9 +525,27 @@ router.get('/teacher/grading', requireTeacher, async (req, res) => {
   } else {
     const assignments = getTeacherAssignments(allCourses, user.username);
     assignments.forEach(a => {
-      allowedCourseIds.add(Number(a.course.id));
-      a.assignedModules.forEach(m => allowedModulePairs.add(`${a.course.id}:${m.id}`));
+      const cid = Number(a.course.id);
+      allowedCourseIds.add(cid);
+      if (a.isCourseLecturer) globalLecturerCourseIds.add(cid);
+      a.assignedModules.forEach(m => allowedModulePairs.add(`${cid}:${m.id}`));
     });
+    for (const cid of cohortScopes.keys()) {
+      allowedCourseIds.add(cid);
+      const cObj = allCourses.find(c => Number(c.id) === cid);
+      if (cObj) {
+        (cObj.modules || []).forEach(m => allowedModulePairs.add(`${cid}:${m.id}`));
+      }
+    }
+  }
+
+  function studentAllowedForTeacher(courseId, studentUsername) {
+    if (isStaffAdmin || globalLecturerCourseIds.has(Number(courseId))) return true;
+    const scope = cohortScopes.get(Number(courseId));
+    if (scope && scope.size > 0) {
+      return studentInCohortScope(studentUsername, scope);
+    }
+    return true;
   }
 
   const peerReviewsBySub = new Map();
@@ -538,7 +559,11 @@ router.get('/teacher/grading', requireTeacher, async (req, res) => {
 
   const allSubs = await getSubmissions();
   const scopedSubs = allSubs
-    .filter(s => !s.is_practice && (allowedModulePairs.has(`${s.course_id}:${s.module_id}`) || (isStaffAdmin && allowedCourseIds.has(Number(s.course_id)))))
+    .filter(s =>
+      !s.is_practice &&
+      studentAllowedForTeacher(s.course_id, s.student_username) &&
+      (allowedModulePairs.has(`${s.course_id}:${s.module_id}`) || (isStaffAdmin && allowedCourseIds.has(Number(s.course_id))))
+    )
     .map(s => {
       const course = allCourses.find(c => Number(c.id) === Number(s.course_id));
       const mod = course && (course.modules || []).find(m => Number(m.id) === Number(s.module_id));
@@ -562,7 +587,7 @@ router.get('/teacher/grading', requireTeacher, async (req, res) => {
     const course = allCourses.find(c => Number(c.id) === Number(cId));
     const posts = (await getDiscussions(cId)).filter(p => !p.parent_id && p.author_role === 'student');
     posts.forEach(p => {
-      if (isStaffAdmin || allowedModulePairs.has(`${p.course_id}:${p.module_id}`)) {
+      if (studentAllowedForTeacher(p.course_id, p.author_username) && (isStaffAdmin || allowedModulePairs.has(`${p.course_id}:${p.module_id}`))) {
         const mod = course && (course.modules || []).find(m => Number(m.id) === Number(p.module_id));
         discussionItems.push({
           ...p,
@@ -579,11 +604,15 @@ router.get('/teacher/grading', requireTeacher, async (req, res) => {
     : (filterStatus === 'graded' ? scopedSubs.filter(s => s.status === 'graded') : scopedSubs);
 
   const allowedCoursesList = allCourses.filter(c => allowedCourseIds.has(Number(c.id)));
+  const unionCohorts = (!isStaffAdmin && globalLecturerCourseIds.size === 0 && cohortScopes.size > 0)
+    ? new Set(Array.from(cohortScopes.values()).flatMap(s => Array.from(s)))
+    : null;
   const studentsList = readLocalJson('users.json', [])
     .filter(u => u && u.role === 'student' && u.status !== 'rejected' && u.status !== 'disabled')
+    .filter(u => !unionCohorts || studentInCohortScope(u.username || u.student_id, unionCohorts))
     .sort((a, b) => String(a.full_name || a.username).localeCompare(String(b.full_name || b.username)));
   const extensionsList = getDeadlineExtensions()
-    .filter(ext => allowedCourseIds.has(Number(ext.course_id)))
+    .filter(ext => allowedCourseIds.has(Number(ext.course_id)) && studentAllowedForTeacher(ext.course_id, ext.student_username))
     .map(ext => {
       const c = allCourses.find(item => Number(item.id) === Number(ext.course_id));
       const m = c && (c.modules || []).find(item => Number(item.id) === Number(ext.module_id));
@@ -595,7 +624,7 @@ router.get('/teacher/grading', requireTeacher, async (req, res) => {
     });
 
   const extensionRequestsList = getExtensionRequests()
-    .filter(reqItem => allowedCourseIds.has(Number(reqItem.course_id)))
+    .filter(reqItem => allowedCourseIds.has(Number(reqItem.course_id)) && studentAllowedForTeacher(reqItem.course_id, reqItem.student_username))
     .map(reqItem => {
       const c = allCourses.find(item => Number(item.id) === Number(reqItem.course_id));
       const m = c && (c.modules || []).find(item => Number(item.id) === Number(reqItem.module_id));

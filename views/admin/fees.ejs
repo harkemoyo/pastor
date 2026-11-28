@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title><%= title || 'Fees & Student Access Lock | Pastors LMS Admin' %></title>
+  <link rel="stylesheet" href="/css/global.css?v=<%= locals.assetVersion || '3' %>">
+  <link rel="stylesheet" href="/css/dashboard.css?v=<%= locals.assetVersion || '3' %>">
+  <link rel="stylesheet" href="/css/admin.css?v=<%= locals.assetVersion || '3' %>">
+  <link rel="stylesheet" href="/css/footer.css?v=<%= locals.assetVersion || '3' %>">
+  <link rel="icon" type="image/x-icon" href="/images/favicon.ico">
+</head>
+<body class="app-container">
+  <%- include('../partials/header') %>
+
+  <main class="admin-page">
+    <div class="admin-topbar">
+      <div>
+        <h1 class="admin-title">Student Fees &amp; Access Lock</h1>
+        <p class="admin-subtitle">
+          Set required term fees, pause study materials automatically after grace days, verify M-Pesa codes, or pause/exempt individual pastors.
+        </p>
+      </div>
+      <div class="admin-actions">
+        <a href="/admin/assignments" class="btn btn-secondary" id="btnFeesAdminToAssignments">Cohorts &amp; Teachers</a>
+        <a href="/admin/students" class="btn btn-outline" id="btnFeesAdminToStudents">Students &amp; Staff</a>
+      </div>
+    </div>
+
+    <% if (success) { %>
+      <div class="alert alert-success" role="status"><%= success %></div>
+    <% } %>
+    <% if (error) { %>
+      <div class="alert alert-danger" role="alert"><%= error %></div>
+    <% } %>
+
+    <!-- Fee Policy & Automatic Access Lock Settings -->
+    <section class="admin-surface admin-section-spaced" id="feeSettingsSection">
+      <h2>Term Fee Policy &amp; Automatic Access Lock</h2>
+      <p class="lecturer-subtitle">When Automatic Fee Lock is ON, unpaid students remain signed in and see a kind popup on the Dashboard while courses, lessons, quizzes, library, and timetable stay paused until verified.</p>
+
+      <form method="POST" action="/admin/fees/settings" class="extension-form-grid" id="feeSettingsForm">
+        <div class="prac-full-span">
+          <label class="orientation-toggle-label" for="chkEnforceFeeLock">
+            <input type="checkbox" id="chkEnforceFeeLock" name="enforce_fee_lock" class="orientation-toggle-input" <%= settings.enforce_fee_lock ? 'checked' : '' %>>
+            <span>
+              <strong>Enable Automatic Fee Lock for Unpaid Students</strong>
+              <small>Unpaid students are paused once the grace period after term start (<%= activeTerm ? activeTerm.start_date : 'term start' %>) passes. You can also pause any individual student below at any time.</small>
+            </span>
+          </label>
+        </div>
+
+        <div>
+          <label class="form-label" for="feeAmountInput">Standard Term Fee</label>
+          <input type="text" id="feeAmountInput" name="term_fee_amount" class="form-input" value="<%= settings.term_fee_amount %>" placeholder="e.g. KES 2,000" required>
+        </div>
+
+        <div>
+          <label class="form-label" for="feeGraceDaysInput">Grace Period (Days After Term Start)</label>
+          <input type="number" id="feeGraceDaysInput" name="grace_days" class="form-input" min="0" max="90" value="<%= settings.grace_days %>">
+        </div>
+
+        <div>
+          <label class="form-label" for="feePaybillInput">M-Pesa Paybill / Till Number</label>
+          <input type="text" id="feePaybillInput" name="paybill_number" class="form-input" value="<%= settings.paybill_number %>" placeholder="e.g. Paybill 400200">
+        </div>
+
+        <div>
+          <label class="form-label" for="feeRegistrarWaInput">Registrar WhatsApp Number</label>
+          <input type="tel" id="feeRegistrarWaInput" name="registrar_whatsapp" class="form-input" value="<%= settings.registrar_whatsapp %>" placeholder="e.g. +254707821269">
+        </div>
+
+        <div class="extension-reason-field">
+          <label class="form-label" for="feeAccountInstrInput">Payment Instructions Shown on Popup &amp; Fees Page</label>
+          <input type="text" id="feeAccountInstrInput" name="account_instructions" class="form-input" value="<%= settings.account_instructions %>">
+        </div>
+
+        <div class="extension-submit-wrap">
+          <button type="submit" class="btn btn-primary" id="btnSaveFeeSettings">Save Fee Policy</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Summary Counts Strip -->
+    <section class="fee-stats-bar" id="adminFeeStatsBar">
+      <div class="info-card"><strong>Total Pastors</strong><div class="metric-big"><%= counts.total %></div></div>
+      <div class="info-card"><strong>Paid</strong><div class="metric-big"><%= counts.paid %></div></div>
+      <div class="info-card"><strong>Pending Check</strong><div class="metric-big"><%= counts.pending %></div></div>
+      <div class="info-card"><strong>Not Paid</strong><div class="metric-big"><%= counts.unpaid %></div></div>
+      <div class="info-card"><strong>Paused / Exempt</strong><div class="metric-big"><%= counts.blocked %> / <%= counts.exempt %></div></div>
+    </section>
+
+    <!-- Filter & Student Fee Roster -->
+    <section class="admin-surface admin-section-spaced" id="adminFeesRosterSection">
+      <form method="GET" action="/admin/fees" class="extension-form-grid" id="adminFeesFilterForm">
+        <div>
+          <label class="form-label" for="adminFeeStatusFilter">Filter by Status</label>
+          <select id="adminFeeStatusFilter" name="status" class="form-input">
+            <option value="">All Statuses</option>
+            <% feeStatuses.forEach(st => { %>
+              <option value="<%= st %>" <%= statusFilter === st ? 'selected' : '' %>><%= feeStatusLabels[st] || st %></option>
+            <% }) %>
+          </select>
+        </div>
+        <div>
+          <label class="form-label" for="adminFeeSearchInput">Search Pastor or Receipt Code</label>
+          <input type="text" id="adminFeeSearchInput" name="q" class="form-input" value="<%= q || '' %>" placeholder="Name, ID, or M-Pesa code">
+        </div>
+        <div class="extension-submit-wrap">
+          <button type="submit" class="btn btn-secondary" id="btnFilterAdminFees">Filter</button>
+        </div>
+      </form>
+
+      <div class="admin-table-wrap">
+        <table class="admin-table" id="adminFeesTable">
+          <thead>
+            <tr>
+              <th>Pastor &amp; Cohort</th>
+              <th>Status</th>
+              <th>Submitted M-Pesa / Ref</th>
+              <th>Update Fee Status &amp; Registrar Note</th>
+            </tr>
+          </thead>
+          <tbody>
+            <% students.forEach(s => { %>
+              <tr id="adminFeeRow-<%= s.username %>">
+                <td>
+                  <strong><%= s.full_name %></strong> (<%= s.student_id %>)
+                  <div><small><%= s.cohort_label %></small></div>
+                </td>
+                <td>
+                  <span class="fee-status-badge fee-<%= s.account.status %>"><%= s.statusLabel %></span>
+                  <div><small><%= s.account.amount_due %></small></div>
+                </td>
+                <td>
+                  <% if (s.account.payment_reference) { %>
+                    <strong><%= s.account.payment_reference %></strong>
+                    <div><small><%= s.account.payment_method || 'M-Pesa' %></small></div>
+                  <% } else { %>
+                    <span class="lecturer-subtitle">No code yet</span>
+                  <% } %>
+                </td>
+                <td>
+                  <form method="POST" action="/admin/fees/<%= encodeURIComponent(s.username) %>/status" class="fee-inline-form" id="feeForm-<%= s.username %>">
+                    <select id="feeStatusSelect-<%= s.username %>" name="status" class="form-input" aria-label="Fee status for <%= s.full_name %>">
+                      <% feeStatuses.forEach(st => { %>
+                        <option value="<%= st %>" <%= s.account.status === st ? 'selected' : '' %>><%= feeStatusLabels[st] || st %></option>
+                      <% }) %>
+                    </select>
+                    <input type="text" id="feeNoteInput-<%= s.username %>" name="admin_note" class="form-input" value="<%= s.account.admin_note || '' %>" placeholder="Optional note shown to pastor" aria-label="Registrar note for <%= s.full_name %>">
+                    <button type="submit" class="btn btn-primary btn-sm" id="btnUpdateFee-<%= s.username %>">Save</button>
+                  </form>
+                </td>
+              </tr>
+            <% }) %>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <%- include('../partials/footer') %>
+</body>
+</html>

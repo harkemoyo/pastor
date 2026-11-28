@@ -42,6 +42,7 @@
           <a href="/timetable" class="btn btn-hero-outline" id="btnHeroTimetable">Live Timetable &amp; Attendance</a>
           <a href="/practicum" class="btn btn-hero-outline" id="btnHeroPracticum">Ministry Practicum</a>
           <a href="/academics" class="btn btn-hero-outline" id="btnHeroMyAcademics">My Academics &amp; Registration</a>
+          <a href="/fees" class="btn btn-hero-outline" id="btnHeroFees">Fees &amp; Payments</a>
           <a href="/transcript" class="btn btn-hero-outline" id="btnHeroMyTranscript">Official Transcript</a>
           <% if (typeof academicStanding !== 'undefined' && academicStanding) { %>
             <span class="standing-pill <%= academicStanding.badgeClass %>" id="heroStandingBadge"><%= academicStanding.label %></span>
@@ -113,6 +114,17 @@
           </div>
         </div>
       </div>
+
+      <!-- Friendly Grace-Period Fee Reminder -->
+      <% if (locals.feeLock && locals.feeLock.reminder) { %>
+        <section class="fee-reminder-banner" id="feeReminderBanner" role="status">
+          <div>
+            <strong>Friendly Fee Reminder (<%= locals.feeLock.termCode %>):</strong>
+            <span>Your term fee of <strong><%= locals.feeLock.account.amount_due %></strong> is due by <strong><%= locals.feeLock.graceEndsOn %></strong> so your courses stay open without interruption.</span>
+          </div>
+          <a href="/fees" class="btn btn-primary btn-sm" id="btnDashPayFees">Open Fees &amp; Pay</a>
+        </section>
+      <% } %>
 
       <!-- Resume Active Study Direct Shortcut (Ideal for older pastors to jump straight in) -->
       <% if (locals.user && user.role === 'student' && (typeof orientationStatus === 'undefined' || !orientationStatus || !orientationStatus.completed)) { %>

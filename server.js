@@ -6,6 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { attachUser } = require('./middleware/auth');
+const { feeAccessGuard } = require('./middleware/fees');
 const authRoutes = require('./routes/auth');
 const coursesRoutes = require('./routes/courses');
 const adminRoutes = require('./routes/admin');
@@ -14,6 +15,7 @@ const libraryRoutes = require('./routes/library');
 const teacherRoutes = require('./routes/teacher');
 const academicsRoutes = require('./routes/academics');
 const engagementRoutes = require('./routes/engagement');
+const registrarRoutes = require('./routes/registrar');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -23,7 +25,7 @@ app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));
 
 // Asset version string to prevent stale CSS/JS from old caches
-const ASSET_VERSION = '20261127b';
+const ASSET_VERSION = '20261128a';
 app.use((req, res, next) => {
   res.locals.assetVersion = ASSET_VERSION;
   next();
@@ -258,6 +260,9 @@ app.use((req, res, next) => {
 // User local attachment middleware
 app.use(attachUser);
 
+// Fee access guard: pauses study materials for students whose fees are not cleared
+app.use(feeAccessGuard);
+
 // Public landing page (guests only; signed-in users fall through to the dashboard)
 app.get('/', (req, res, next) => {
   if (req.session && req.session.user) return next();
@@ -270,6 +275,7 @@ app.use('/', coursesRoutes);
 app.use('/', libraryRoutes);
 app.use('/', academicsRoutes);
 app.use('/', engagementRoutes);
+app.use('/', registrarRoutes);
 app.use('/teacher', teacherRoutes);
 app.use('/admin', adminRoutes);
 app.use('/onboarding', onboardingRoutes);

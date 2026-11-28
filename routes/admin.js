@@ -32,6 +32,11 @@ const {
   letterToGradePoints,
   computeLetterGrade
 } = require('../utils/lms-store');
+const {
+  getCohorts,
+  getFeeAccount,
+  FEE_STATUS_LABELS
+} = require('../utils/registrar-store');
 
 const USERS_FILE = path.join(__dirname, '../data/users.json');
 const COURSES_FILE = path.join(__dirname, '../data/courses.json');
@@ -883,6 +888,9 @@ router.get('/students/:studentId', requireAdmin, async (req, res) => {
     enrolments,
     courses: allCourses,
     programs: getPrograms(),
+    cohorts: getCohorts(),
+    feeAccount: getFeeAccount(student.username || student.student_id),
+    feeStatusLabels: FEE_STATUS_LABELS,
     academicProfile: getStudentAcademicProfile(student.username || student.student_id),
     mentors: getUsers().filter(u => ['teacher', 'admin', 'super_admin'].includes(u.role)),
     standing: await (async () => {
@@ -919,16 +927,17 @@ router.post('/students/:studentId/academics', requireAdmin, async (req, res) => 
   const key = student.username || student.student_id;
   const saved = saveStudentAcademicProfile(key, {
     program_id: req.body.program_id,
-    mentor_username: req.body.mentor_username
+    mentor_username: req.body.mentor_username,
+    cohort_id: req.body.cohort_id
   });
   appendActivity({
     adminUsername: req.session.user.username,
     adminName: req.session.user.full_name,
-    action: `Updated program (${saved ? saved.program_id : 'CERT-PM'}) & mentor for ${buildFullName(student)}`,
+    action: `Updated program (${saved ? saved.program_id : 'CERT-PM'}), cohort (${saved && saved.cohort_id ? saved.cohort_id : 'none'}) & mentor for ${buildFullName(student)}`,
     targetType: 'student',
     targetId: key
   });
-  res.redirect(`/admin/students/${encodeURIComponent(key)}?success=${encodeURIComponent('Academic program track & pastoral mentor updated.')}`);
+  res.redirect(`/admin/students/${encodeURIComponent(key)}?success=${encodeURIComponent('Academic program track, cohort & pastoral mentor updated.')}`);
 });
 
 router.post('/students/:studentId/role', requireAdmin, async (req, res) => {

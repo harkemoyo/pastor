@@ -9,6 +9,12 @@ const {
   getTeacherAssignments,
   findTeacherByUsername
 } = require('../utils/instructors');
+const {
+  getTeacherCohortScopes,
+  studentInCohortScope,
+  getCohortById,
+  getStudentCohortId
+} = require('../utils/registrar-store');
 
 const COURSES_FILE = path.join(__dirname, '../data/courses.json');
 const USERS_FILE = path.join(__dirname, '../data/users.json');
@@ -55,20 +61,43 @@ router.get('/classes', requireTeacher, async (req, res) => {
 
   let assignments = [];
   if (user.role === 'teacher') {
-    assignments = getTeacherAssignments(allCourses, user.username);
+    const cohortScopes = getTeacherCohortScopes(user.username);
+    const byCourseId = new Map();
+    getTeacherAssignments(allCourses, user.username).forEach(item => {
+      const cid = Number(item.course.id);
+      byCourseId.set(cid, {
+        ...item,
+        cohortScope: cohortScopes.get(cid) || null
+      });
+    });
+    for (const [cid, scopeSet] of cohortScopes.entries()) {
+      if (!byCourseId.has(cid)) {
+        const course = allCourses.find(c => Number(c.id) === cid);
+        if (course) {
+          byCourseId.set(cid, {
+            course,
+            isCourseLecturer: false,
+            assignedModules: course.modules || [],
+            cohortScope: scopeSet
+          });
+        }
+      }
+    }
+    assignments = Array.from(byCourseId.values());
   } else {
     // Admin / Super Admin sees all courses that have an assigned lecturer (or all courses for overview)
     assignments = allCourses.map(course => ({
       course,
       isCourseLecturer: Boolean(course.instructor_username),
       assignedModules: (course.modules || []),
-      courseInstructor: findTeacherByUsername(course.instructor_username)
+      courseInstructor: findTeacherByUsername(course.instructor_username),
+      cohortScope: null
     }));
   }
 
   const enrichedAssignments = assignments.map(item => {
     const courseEnrolments = enrolments.filter(
-      e => Number(e.course_id) === Number(item.course.id) && e.status !== 'removed'
+      e => Number(e.course_id) === Number(item.course.id) && e.status !== 'removed' && e.status !== 'withdrawn'
     );
 
     let studentsForCourse = [];
@@ -78,7 +107,7 @@ router.get('/classes', requireTeacher, async (req, res) => {
           const match = allStudents.find(
             s =>
               (s.student_id && s.student_id === enr.student_id) ||
-              (s.username && s.username === enr.student_id)
+              (s.username && (s.username === enr.student_id || s.username === enr.student_username))
           );
           if (!match) return null;
           return match;
@@ -88,6 +117,19 @@ router.get('/classes', requireTeacher, async (req, res) => {
       // Default active cohort students when explicit per-course enrolment rows aren't set yet
       studentsForCourse = allStudents.filter(s => s.status !== 'archived' && s.status !== 'suspended' && s.status !== 'rejected');
     }
+
+    if (user.role === 'teacher' && !item.isCourseLecturer && item.cohortScope && item.cohortScope.size > 0) {
+      studentsForCourse = studentsForCourse.filter(s =>
+        studentInCohortScope(s.username || s.student_id, item.cohortScope)
+      );
+    }
+
+    const cohortLabels = item.cohortScope && item.cohortScope.size > 0
+      ? Array.from(item.cohortScope).map(cid => {
+          const ch = getCohortById(cid);
+          return ch ? `${ch.code} — ${ch.name}` : cid.toUpperCase();
+        })
+      : [];
 
     const contactableStudents = studentsForCourse.map(s => {
       const fullName = (s.full_name || [s.first_name, s.last_name].filter(Boolean).join(' ') || s.username || 'Pastor').trim();
@@ -99,6 +141,7 @@ router.get('/classes', requireTeacher, async (req, res) => {
       const emailBody = encodeURIComponent(
         `Dear ${fullName},\n\nGrace and peace to you! I am writing as your instructor for ${item.course.code} (${item.course.title}).\n\n`
       );
+      const studentCohort = getCohortById(getStudentCohortId(s.username || s.student_id));
       return {
         student_id: s.student_id || s.username || 'N/A',
         username: s.username || '',
@@ -106,6 +149,7 @@ router.get('/classes', requireTeacher, async (req, res) => {
         email: s.email || '',
         phone: s.phone || '',
         church_name: s.church_name || '',
+        cohort_code: studentCohort ? studentCohort.code : '',
         wa_url: waDigits ? `https://wa.me/${waDigits}?text=${waMessage}` : '',
         mailto_url: s.email ? `mailto:${s.email}?subject=${emailSubject}&body=${emailBody}` : ''
       };
@@ -113,6 +157,7 @@ router.get('/classes', requireTeacher, async (req, res) => {
 
     return {
       ...item,
+      cohortLabels,
       students: contactableStudents
     };
   });

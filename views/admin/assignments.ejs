@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title><%= title || 'Cohorts & Teacher Assignments | Pastors LMS Admin' %></title>
+  <link rel="stylesheet" href="/css/global.css?v=<%= locals.assetVersion || '3' %>">
+  <link rel="stylesheet" href="/css/dashboard.css?v=<%= locals.assetVersion || '3' %>">
+  <link rel="stylesheet" href="/css/admin.css?v=<%= locals.assetVersion || '3' %>">
+  <link rel="stylesheet" href="/css/footer.css?v=<%= locals.assetVersion || '3' %>">
+  <link rel="icon" type="image/x-icon" href="/images/favicon.ico">
+</head>
+<body class="app-container">
+  <%- include('../partials/header') %>
+
+  <main class="admin-page">
+    <div class="admin-topbar">
+      <div>
+        <h1 class="admin-title">Cohorts &amp; Teacher Subject Assignments</h1>
+        <p class="admin-subtitle">
+          Organize pastors into cohorts (e.g. Nairobi, Kampala, Online) and connect each teacher to the exact subject, cohort, and date window they lead for attendance, classes, and grading.
+        </p>
+      </div>
+      <div class="admin-actions">
+        <a href="/admin/fees" class="btn btn-secondary" id="btnAssignToFees">Fees &amp; Access Lock</a>
+        <a href="/admin/students" class="btn btn-outline" id="btnAssignToStudents">Assign Student Cohorts</a>
+      </div>
+    </div>
+
+    <% if (success) { %>
+      <div class="alert alert-success" role="status"><%= success %></div>
+    <% } %>
+    <% if (error) { %>
+      <div class="alert alert-danger" role="alert"><%= error %></div>
+    <% } %>
+
+    <!-- 1. Connect Teacher to Subject + Cohort + Dates -->
+    <section class="admin-surface admin-section-spaced" id="assignTeacherSection">
+      <h2>Connect a Teacher to a Subject &amp; Cohort</h2>
+      <p class="lecturer-subtitle">Different cohorts taking the same subject (for example <strong>THEO 101</strong> in Nairobi vs. Kampala) can each have their own lead teacher and optional active start/end dates.</p>
+
+      <form method="POST" action="/admin/assignments/save" class="extension-form-grid" id="adminAssignTeacherForm">
+        <div>
+          <label class="form-label" for="assignCourseSelect">Subject (Course) *</label>
+          <select id="assignCourseSelect" name="course_id" class="form-input" required>
+            <% (courses || []).forEach(c => { %>
+              <option value="<%= c.id %>"><%= c.code %> &mdash; <%= c.title %></option>
+            <% }) %>
+          </select>
+        </div>
+
+        <div>
+          <label class="form-label" for="assignCohortSelect">Cohort *</label>
+          <select id="assignCohortSelect" name="cohort_id" class="form-input" required>
+            <% (cohorts || []).forEach(ch => { %>
+              <option value="<%= ch.id %>"><%= ch.code %> &mdash; <%= ch.name %></option>
+            <% }) %>
+          </select>
+        </div>
+
+        <div>
+          <label class="form-label" for="assignTeacherSelect">Teacher *</label>
+          <select id="assignTeacherSelect" name="teacher_username" class="form-input" required>
+            <% (teachers || []).forEach(t => { %>
+              <option value="<%= t.username %>"><%= t.full_name %> (@<%= t.username %> &bull; <%= t.role %>)</option>
+            <% }) %>
+          </select>
+        </div>
+
+        <div>
+          <label class="form-label" for="assignRoleSelect">Teaching Role</label>
+          <select id="assignRoleSelect" name="role" class="form-input">
+            <option value="lead">Lead Teacher (Primary for Cohort)</option>
+            <option value="assistant">Assistant / Co-Teacher</option>
+          </select>
+        </div>
+
+        <div>
+          <label class="form-label" for="assignTermInput">Academic Term</label>
+          <input type="text" id="assignTermInput" name="term_code" class="form-input" value="<%= activeTerm ? activeTerm.code : 'AY2027-T1' %>" required>
+        </div>
+
+        <div>
+          <label class="form-label" for="assignStartDateInput">Active From (Optional Date)</label>
+          <input type="date" id="assignStartDateInput" name="start_date" class="form-input">
+        </div>
+
+        <div>
+          <label class="form-label" for="assignEndDateInput">Active Until (Optional Date)</label>
+          <input type="date" id="assignEndDateInput" name="end_date" class="form-input">
+        </div>
+
+        <div class="extension-submit-wrap">
+          <button type="submit" class="btn btn-primary" id="btnSaveAssignment">Connect Teacher to Cohort</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- 2. Active & Scheduled Teacher-Cohort Assignments -->
+    <section class="admin-surface admin-section-spaced" id="assignmentsListSection">
+      <h2>Teacher &rarr; Subject &amp; Cohort Assignments (<%= assignments.length %>)</h2>
+      <% if (!assignments || assignments.length === 0) { %>
+        <div class="empty-state">No cohort-specific teacher assignments yet. Use the form above to connect a teacher to a subject and cohort.</div>
+      <% } else { %>
+        <div class="admin-table-wrap">
+          <table class="admin-table" id="adminAssignmentsTable">
+            <thead>
+              <tr>
+                <th>Subject</th>
+                <th>Cohort</th>
+                <th>Teacher &amp; Role</th>
+                <th>Term &amp; Active Window</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              <% assignments.forEach(a => { %>
+                <tr id="assignRow-<%= a.id %>">
+                  <td>
+                    <span class="badge badge-purple"><%= a.course_code %></span>
+                    <div><strong><%= a.course_title %></strong></div>
+                  </td>
+                  <td>
+                    <span class="cohort-pill-tag"><%= a.cohort_code %></span>
+                    <div><small><%= a.cohort_name %></small></div>
+                  </td>
+                  <td>
+                    <strong><%= a.teacher_name %></strong> (@<%= a.teacher_username %>)
+                    <div><small><%= a.role === 'assistant' ? 'Assistant Teacher' : 'Lead Teacher' %></small></div>
+                  </td>
+                  <td>
+                    <div><strong><%= a.term_code %></strong></div>
+                    <small><%= a.start_date || 'Always' %> &rarr; <%= a.end_date || 'End of term' %></small>
+                  </td>
+                  <td>
+                    <span class="<%= a.scheduleState === 'active' ? 'assignment-active-tag' : 'assignment-inactive-tag' %>">
+                      <%= a.scheduleState === 'active' ? 'Active Now' : (a.scheduleState === 'upcoming' ? 'Scheduled' : 'Ended') %>
+                    </span>
+                  </td>
+                  <td>
+                    <form method="POST" action="/admin/assignments/<%= a.id %>/delete">
+                      <button type="submit" class="btn btn-outline btn-sm" id="btnDeleteAssign-<%= a.id %>">Remove</button>
+                    </form>
+                  </td>
+                </tr>
+              <% }) %>
+            </tbody>
+          </table>
+        </div>
+      <% } %>
+    </section>
+
+    <!-- 3. Manage Cohorts -->
+    <section class="admin-surface" id="cohortsManageSection">
+      <h2>Pastoral Cohorts (<%= cohorts.length %>)</h2>
+      <p class="lecturer-subtitle">Create regional or online cohorts here, then place students into a cohort from <strong>Students &amp; Staff &rarr; Manage Student</strong>.</p>
+
+      <form method="POST" action="/admin/cohorts/save" class="extension-form-grid" id="adminCohortForm">
+        <div>
+          <label class="form-label" for="cohortCodeInput">Cohort Code *</label>
+          <input type="text" id="cohortCodeInput" name="code" class="form-input" placeholder="e.g. MSA-2027" required>
+        </div>
+        <div>
+          <label class="form-label" for="cohortNameInput">Cohort Name *</label>
+          <input type="text" id="cohortNameInput" name="name" class="form-input" placeholder="e.g. Mombasa Coastal Cohort" required>
+        </div>
+        <div>
+          <label class="form-label" for="cohortLocationInput">City / Mode</label>
+          <input type="text" id="cohortLocationInput" name="location" class="form-input" placeholder="e.g. Mombasa, Kenya">
+        </div>
+        <div class="extension-submit-wrap">
+          <button type="submit" class="btn btn-secondary" id="btnSaveCohort">Add / Update Cohort</button>
+        </div>
+      </form>
+
+      <div class="admin-table-wrap">
+        <table class="admin-table" id="adminCohortsTable">
+          <thead>
+            <tr>
+              <th>Code</th>
+              <th>Cohort Name</th>
+              <th>Location</th>
+              <th>Assigned Pastors</th>
+            </tr>
+          </thead>
+          <tbody>
+            <% cohorts.forEach(ch => { %>
+              <tr id="cohortRow-<%= ch.id %>">
+                <td><span class="cohort-pill-tag"><%= ch.code %></span></td>
+                <td><strong><%= ch.name %></strong></td>
+                <td><%= ch.location || 'East Africa' %></td>
+                <td><strong><%= cohortStudentCounts[String(ch.id).toLowerCase()] || 0 %></strong> pastor(s)</td>
+              </tr>
+            <% }) %>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <%- include('../partials/footer') %>
+</body>
+</html>

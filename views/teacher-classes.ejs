@@ -56,7 +56,11 @@
             <div>
               <span class="badge badge-purple"><%= item.course.code %></span>
               <h2><%= item.course.title %></h2>
-              <% if (item.isCourseLecturer) { %>
+              <% if (item.cohortLabels && item.cohortLabels.length) { %>
+                <% item.cohortLabels.forEach(lbl => { %>
+                  <span class="cohort-pill-tag">Cohort: <%= lbl %></span>
+                <% }) %>
+              <% } else if (item.isCourseLecturer) { %>
                 <span class="lecturer-scope-tag lecturer-scope-course">Assigned Course Lecturer</span>
               <% } else if (item.assignedModules && item.assignedModules.length) { %>
                 <span class="lecturer-scope-tag lecturer-scope-module">Assigned to <%= item.assignedModules.length %> Module(s)</span>

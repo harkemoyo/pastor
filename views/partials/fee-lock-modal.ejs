@@ -1,0 +1,90 @@
+<%
+  const _showFeeModal = Boolean(
+    locals.user &&
+    locals.feeLock &&
+    locals.feeLock.locked &&
+    typeof currentPath !== 'undefined' &&
+    currentPath !== '/fees' &&
+    !currentPath.startsWith('/login') &&
+    !currentPath.startsWith('/logout')
+  );
+  if (_showFeeModal) {
+    const _fl = locals.feeLock;
+    const _acc = _fl.account || {};
+    const _set = _fl.settings || {};
+    let _waDigits = String(_set.registrar_whatsapp || '254707821269').replace(/\D/g, '');
+    if (_waDigits.startsWith('0') && _waDigits.length === 10) _waDigits = '254' + _waDigits.slice(1);
+    const _waText = encodeURIComponent(
+      `Greetings Pastors LMS Registrar, I am ${user.full_name || user.username} (${user.student_id || user.username}). My course access is paused for ${_fl.termCode} fees and I need assistance.`
+    );
+    const _waUrl = _waDigits ? `https://wa.me/${_waDigits}?text=${_waText}` : '';
+    const _modalHeading = _fl.reason === 'pending'
+      ? 'Your Payment Is Being Checked'
+      : (_fl.reason === 'blocked'
+        ? 'Study Access Paused by the Registrar'
+        : 'Course Materials Are Paused Until Fees Are Paid');
+%>
+<div class="fee-modal-backdrop" id="feeLockModal" role="dialog" aria-modal="true" aria-labelledby="feeLockModalTitle">
+  <div class="fee-modal-card">
+    <span class="fee-modal-eyebrow">REGISTRAR FEE NOTICE</span>
+    <h2 id="feeLockModalTitle"><%= _modalHeading %></h2>
+    <p class="fee-modal-lead">
+      Grace and peace, <strong><%= user.full_name || 'Pastor' %></strong>! Your account and all your completed coursework are completely safe, and you are <strong>not logged out</strong>.
+    </p>
+    <% if (_fl.reason === 'pending') { %>
+      <p class="fee-modal-body">
+        We received your payment reference <strong><%= _acc.payment_reference || 'on file' %></strong>. The Registrar is verifying it and will reopen your lessons and library soon.
+      </p>
+    <% } else if (_fl.reason === 'blocked') { %>
+      <p class="fee-modal-body">
+        The Academic Registrar has temporarily paused your course materials. Please open the Fees page or message the Registrar on WhatsApp so we can restore your access.
+      </p>
+    <% } else { %>
+      <p class="fee-modal-body">
+        Your courses, lessons, quizzes, library, and live timetable are temporarily paused until your term fee is confirmed. Once your payment is verified, everything unlocks right where you left off.
+      </p>
+    <% } %>
+
+    <dl class="fee-modal-details">
+      <div>
+        <dt>Academic Term</dt>
+        <dd><strong><%= _fl.termCode %></strong></dd>
+      </div>
+      <div>
+        <dt>Amount Required</dt>
+        <dd><strong><%= _acc.amount_due || _set.term_fee_amount || 'KES 2,000' %></strong></dd>
+      </div>
+      <div>
+        <dt>Current Status</dt>
+        <dd><strong><%= _fl.statusLabel %></strong></dd>
+      </div>
+      <% if (_set.paybill_number) { %>
+        <div>
+          <dt>M-Pesa Paybill / Till</dt>
+          <dd><strong><%= _set.paybill_number %></strong></dd>
+        </div>
+      <% } %>
+      <% if (_set.account_instructions) { %>
+        <div>
+          <dt>How to Pay</dt>
+          <dd><%= _set.account_instructions %></dd>
+        </div>
+      <% } %>
+      <% if (_acc.admin_note) { %>
+        <div>
+          <dt>Message from Registrar</dt>
+          <dd><%= _acc.admin_note %></dd>
+        </div>
+      <% } %>
+    </dl>
+
+    <div class="fee-modal-actions">
+      <a href="/fees" class="btn btn-primary" id="btnFeeModalPayNow">Open Fees Page &amp; Submit Payment</a>
+      <% if (_waUrl) { %>
+        <a href="<%= _waUrl %>" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" id="btnFeeModalWhatsApp">Message Registrar on WhatsApp</a>
+      <% } %>
+      <a href="/logout" class="btn btn-outline" id="btnFeeModalSignOut">Sign Out</a>
+    </div>
+  </div>
+</div>
+<% } %>

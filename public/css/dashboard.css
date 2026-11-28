@@ -2046,11 +2046,110 @@
   color: #670C21;
 }
 
+/* Fees, Grace Reminder & Cohorts */
+.fee-reminder-banner {
+  background: #F4F0E7;
+  border: 2px solid #192F47;
+  color: #0B192C;
+  border-radius: 12px;
+  padding: 16px 20px;
+  margin-bottom: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 1.05rem;
+}
+
+.fee-reminder-banner .btn {
+  min-height: 48px;
+}
+
+.fee-banner-note {
+  margin-top: 6px;
+  font-weight: 600;
+}
+
+.fee-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+  margin: 14px 0 18px;
+}
+
+.fee-metric-wrap {
+  margin-top: 8px;
+}
+
+.fee-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 13px;
+  border-radius: 999px;
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+
+.fee-paid,
+.fee-exempt {
+  background: #E6F4EC;
+  color: #1B5E3A;
+}
+
+.fee-pending {
+  background: #E8EEF5;
+  color: #192F47;
+  border: 1px solid #192F47;
+}
+
+.fee-unpaid,
+.fee-blocked {
+  background: #FBE9ED;
+  color: #670C21;
+}
+
+.fee-steps-list {
+  margin: 12px 0 18px;
+  padding-left: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 1.05rem;
+  line-height: 1.5;
+  color: #0B192C;
+}
+
+.fee-submit-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.fee-submit-stack .form-input,
+.fee-submit-stack .btn,
+.fee-instructions-card .btn {
+  min-height: 48px;
+}
+
+.cohort-pill-tag {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #192F47;
+  color: #FFFFFF;
+  font-size: 0.84rem;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+}
+
 @media (max-width: 900px) {
   .academics-top-grid,
   .attendance-metrics-grid,
   .reminder-prefs-grid,
-  .practicum-form-grid {
+  .practicum-form-grid,
+  .fee-summary-grid {
     grid-template-columns: 1fr;
   }
 

@@ -155,6 +155,17 @@
           </select>
         </div>
         <div>
+          <label class="form-label" for="studentCohortSelect">Pastoral Cohort</label>
+          <select id="studentCohortSelect" name="cohort_id" class="form-input">
+            <option value="">-- Unassigned Cohort --</option>
+            <% (typeof cohorts !== 'undefined' ? cohorts : []).forEach(ch => { %>
+              <option value="<%= ch.id %>" <%= (typeof academicProfile !== 'undefined' && academicProfile && academicProfile.cohort_id === String(ch.id).toLowerCase()) ? 'selected' : '' %>>
+                <%= ch.code %> &mdash; <%= ch.name %>
+              </option>
+            <% }) %>
+          </select>
+        </div>
+        <div>
           <label class="form-label" for="studentMentorSelect">Assigned Pastoral Mentor</label>
           <select id="studentMentorSelect" name="mentor_username" class="form-input">
             <option value="">-- IDA Cohort Mentor Team --</option>
@@ -166,7 +177,12 @@
           </select>
         </div>
         <div class="extension-submit-wrap">
-          <button type="submit" class="btn btn-primary" id="btnSaveStudentAcademics">Save Program &amp; Mentor</button>
+          <button type="submit" class="btn btn-primary" id="btnSaveStudentAcademics">Save Program, Cohort &amp; Mentor</button>
+          <% if (typeof feeAccount !== 'undefined' && feeAccount) { %>
+            <a href="/admin/fees?q=<%= encodeURIComponent(detailSlug) %>" class="btn btn-secondary" id="btnStudentManageFees">
+              Fees: <%= (typeof feeStatusLabels !== 'undefined' && feeStatusLabels[feeAccount.status]) || feeAccount.status %>
+            </a>
+          <% } %>
         </div>
       </form>
     </section>

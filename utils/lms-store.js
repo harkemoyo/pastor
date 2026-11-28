@@ -1472,7 +1472,7 @@ function computeAcademicStanding(cumulativeGpa, gradedCourseCount = 0) {
 }
 
 function getStudentAcademicProfile(username) {
-  const defaults = { program_id: 'CERT-PM', mentor_username: null, updated_at: null };
+  const defaults = { program_id: 'CERT-PM', mentor_username: null, cohort_id: null, updated_at: null };
   if (!username) return defaults;
   const all = readLocalJson('student-records.json', {});
   const key = String(username).trim().toLowerCase();
@@ -1484,15 +1484,19 @@ function getStudentAcademicProfile(username) {
   };
 }
 
-function saveStudentAcademicProfile(username, { program_id, mentor_username }) {
+function saveStudentAcademicProfile(username, { program_id, mentor_username, cohort_id }) {
   if (!username) return null;
   const key = String(username).trim().toLowerCase();
   const all = readLocalJson('student-records.json', {});
   const next = (all && typeof all === 'object' && !Array.isArray(all)) ? { ...all } : {};
+  const prev = next[key] && typeof next[key] === 'object' ? next[key] : {};
   const prog = getProgramById(program_id);
   const record = {
     program_id: prog ? prog.id : 'CERT-PM',
     mentor_username: mentor_username ? String(mentor_username).trim().toLowerCase() : null,
+    cohort_id: cohort_id !== undefined
+      ? (cohort_id ? String(cohort_id).trim().toLowerCase() : null)
+      : (prev.cohort_id || null),
     updated_at: new Date().toISOString()
   };
   next[key] = record;

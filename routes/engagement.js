@@ -56,6 +56,10 @@ const {
   createPracticumSubmission,
   reviewPracticumSubmission
 } = require('../utils/engagement-store');
+const {
+  getTeacherCohortScopes,
+  studentInCohortScope
+} = require('../utils/registrar-store');
 
 const COURSES_FILE = path.join(__dirname, '../data/courses.json');
 const USERS_FILE = path.join(__dirname, '../data/users.json');
@@ -266,7 +270,30 @@ function getStaffCourses(user) {
   if (['admin', 'super_admin'].includes(user.role)) {
     return allCourses;
   }
-  return getTeacherAssignments(allCourses, user.username).map(a => a.course);
+  const byId = new Map();
+  getTeacherAssignments(allCourses, user.username).forEach(a => byId.set(Number(a.course.id), a.course));
+  const cohortScopes = getTeacherCohortScopes(user.username);
+  for (const cid of cohortScopes.keys()) {
+    if (!byId.has(cid)) {
+      const found = allCourses.find(c => Number(c.id) === cid);
+      if (found) byId.set(cid, found);
+    }
+  }
+  return Array.from(byId.values());
+}
+
+function getScopedRosterForStaff(user, course, allStudents) {
+  const roster = getRosterForCourse(course.id, allStudents);
+  if (!user || user.role !== 'teacher') return roster;
+  const isGlobalCourseLecturer = course.instructor_username &&
+    String(course.instructor_username).toLowerCase() === String(user.username || '').toLowerCase();
+  if (isGlobalCourseLecturer) return roster;
+  const cohortScopes = getTeacherCohortScopes(user.username);
+  const scope = cohortScopes.get(Number(course.id));
+  if (scope && scope.size > 0) {
+    return roster.filter(s => studentInCohortScope(s.username, scope));
+  }
+  return roster;
 }
 
 router.get('/teacher/attendance', requireTeacher, (req, res) => {
@@ -287,7 +314,7 @@ router.get('/teacher/attendance', requireTeacher, (req, res) => {
     selectedSession = courseSessions.find(s => s.id === reqSessionId) || courseSessions[0] || null;
 
     const allStudents = getStudentsList();
-    roster = getRosterForCourse(selectedCourse.id, allStudents);
+    roster = getScopedRosterForStaff(user, selectedCourse, allStudents);
 
     const courseAttendance = getAttendanceRecords({ course_id: selectedCourse.id });
     if (selectedSession) {
@@ -333,7 +360,7 @@ router.post('/teacher/attendance/record', requireTeacher, (req, res) => {
   }
 
   const allStudents = getStudentsList();
-  const roster = getRosterForCourse(course.id, allStudents);
+  const roster = getScopedRosterForStaff(user, course, allStudents);
   const sessionId = String(req.body.session_id || '').trim();
   const sessions = getLiveSessions({ course_id: course.id });
   const matchedSession = sessions.find(s => s.id === sessionId);
@@ -434,7 +461,7 @@ router.get('/teacher/reminders', requireTeacher, (req, res) => {
     const sessions = getLiveSessions({ course_id: selectedCourse.id });
     nextSession = sessions.find(s => String(s.session_date || '') >= todayEat) || sessions[0] || null;
     const allStudents = getStudentsList();
-    const roster = getRosterForCourse(selectedCourse.id, allStudents);
+    const roster = getScopedRosterForStaff(user, selectedCourse, allStudents);
     const courseAttendance = getAttendanceRecords({ course_id: selectedCourse.id });
 
     recipients = roster.map(s => {

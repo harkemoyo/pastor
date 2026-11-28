@@ -30,6 +30,10 @@ const {
   computeStudentAttendanceSummary,
   getPracticumSubmissions
 } = require('../utils/engagement-store');
+const {
+  getStudentCohortId,
+  resolveCohortTeacherUsername
+} = require('../utils/registrar-store');
 
 const COURSES_FILE = path.join(__dirname, '../data/courses.json');
 const USERS_FILE = path.join(__dirname, '../data/users.json');
@@ -584,10 +588,13 @@ router.get('/courses/:id', requireAuth, async (req, res) => {
   }
 
   const course = enrichCourseStats(rawCourse, userProg);
-  course.courseInstructor = findTeacherByUsername(rawCourse.instructor_username);
   const isStaff = ['admin', 'super_admin', 'teacher'].includes(req.session.user.role);
   const username = req.session.user.username || req.session.user.email;
   const userRole = req.session.user.role || 'student';
+  const studentCohortId = !isStaff ? getStudentCohortId(username) : null;
+  const cohortTeacherUname = studentCohortId ? resolveCohortTeacherUsername(courseId, studentCohortId) : null;
+  const cohortInstructorObj = cohortTeacherUname ? findTeacherByUsername(cohortTeacherUname) : null;
+  course.courseInstructor = cohortInstructorObj || findTeacherByUsername(rawCourse.instructor_username);
 
   const academicConfig = getAcademicConfig();
   const orientationStatus = getOrientationStatus(username);
@@ -619,7 +626,9 @@ router.get('/courses/:id', requireAuth, async (req, res) => {
       return {
         ...mod,
         isLocked: isStaff ? false : Boolean(mod.isLocked),
-        instructor: resolveModuleInstructor(rawCourse, rawMod),
+        instructor: (rawMod && rawMod.instructor_username)
+          ? resolveModuleInstructor(rawCourse, rawMod)
+          : (cohortInstructorObj ? { ...cohortInstructorObj, scope: 'cohort' } : resolveModuleInstructor(rawCourse, rawMod)),
         topics: (mod.topics || []).map(t => {
           const reqPct = t.type === 'exam' ? (Number(t.minProgressToUnlock) || 0) : 0;
           return {
