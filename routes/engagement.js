@@ -75,7 +75,7 @@ function readJsonSafe(filePath, fallback) {
 }
 
 function getCoursesList() {
-  const data = readJsonSafe(COURSES_FILE, { courses: [] });
+  const data = readLocalJson('courses.json', { courses: [] });
   return Array.isArray(data.courses) ? data.courses.filter(c => c.status !== 'archived' && !c.archived) : [];
 }
 
@@ -87,7 +87,7 @@ function getStudentsList() {
 }
 
 function getRosterForCourse(courseId, allStudents) {
-  const enrolments = readJsonSafe(ENROLMENTS_FILE, []);
+  const enrolments = readLocalJson('enrolments.json', []);
   const courseEnrolments = Array.isArray(enrolments)
     ? enrolments.filter(e =>
         e &&

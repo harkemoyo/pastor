@@ -3,6 +3,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { supabaseAdmin } = require('../config/supabase');
+const { getCachedJson, setCachedJson } = require('./cloud-store');
 
 const DATA_DIR = path.join(__dirname, '../data');
 
@@ -15,6 +16,10 @@ function tmpFilePath(filename) {
 }
 
 function readLocalJson(filename, fallback) {
+  const cloudVal = getCachedJson(filename);
+  if (cloudVal !== undefined) {
+    return cloudVal;
+  }
   for (const p of [dataFilePath(filename), tmpFilePath(filename)]) {
     try {
       if (fs.existsSync(p)) {
@@ -29,6 +34,7 @@ function readLocalJson(filename, fallback) {
 }
 
 function writeLocalJson(filename, value) {
+  setCachedJson(filename, value);
   const payload = JSON.stringify(value, null, 2);
   try {
     fs.writeFileSync(dataFilePath(filename), payload, 'utf8');

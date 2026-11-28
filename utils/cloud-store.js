@@ -1,0 +1,268 @@
+/**
+ * Cloud State Store (Supabase Postgres Hydration + Write-Through Sync)
+ *
+ * Keeps all JSON-backed LMS stores (fees, cohorts, teaching-assignments,
+ * student-records, attendance, timetable, reminders, practicums, terms,
+ * orientation, extensions, extension-requests, registration-requests,
+ * withdrawals, course-evaluations, enrolments, courses, activity-log,
+ * student-progress, course-messages, etc.) permanently persisted in
+ * `public.lms_state_stores` across Vercel serverless cold starts, while
+ * falling back cleanly to local JSON files when offline or unconfigured.
+ */
+const { supabaseAdmin } = require('../config/supabase');
+
+const TABLE_NAME = 'lms_state_stores';
+const HYDRATE_TTL_MS = 15 * 1000;
+const UNAVAILABLE_BACKOFF_MS = 60 * 1000;
+
+const STATIC_SKIP_REGEX = /\.(css|js|map|webp|png|jpe?g|gif|svg|ico|woff2?|ttf|eot|webmanifest)$/i;
+
+// Never mirror credential/session files into the shared JSONB state store
+const EXCLUDED_KEYS = new Set(['users', '.sessions']);
+
+let activeClient = supabaseAdmin || null;
+const cache = new Map(); // store_key -> serialized JSON string
+const pendingWrites = new Set();
+
+let hydratedOnce = false;
+let lastHydratedAt = 0;
+let cloudAvailable = null; // null = unknown, true = connected, false = missing table / error
+let unavailableSince = 0;
+let lastCloudError = null;
+let inFlightHydration = null;
+
+function normalizeKey(filename) {
+  return String(filename || '')
+    .trim()
+    .replace(/^.*[\\/]/, '')
+    .replace(/\.json$/i, '')
+    .toLowerCase();
+}
+
+function isStoreSynced(filename) {
+  const key = normalizeKey(filename);
+  return Boolean(key) && !EXCLUDED_KEYS.has(key);
+}
+
+function getCachedJson(filename) {
+  if (!activeClient || !hydratedOnce) return undefined;
+  const key = normalizeKey(filename);
+  if (!key || EXCLUDED_KEYS.has(key) || !cache.has(key)) return undefined;
+  try {
+    return JSON.parse(cache.get(key));
+  } catch {
+    return undefined;
+  }
+}
+
+function setCachedJson(filename, value) {
+  if (!isStoreSynced(filename)) return false;
+  const key = normalizeKey(filename);
+  let serialized;
+  try {
+    serialized = JSON.stringify(value);
+  } catch {
+    return false;
+  }
+
+  // Only populate in-memory cloud cache when Supabase client is configured
+  if (activeClient) {
+    cache.set(key, serialized);
+  } else {
+    return false;
+  }
+
+  if (cloudAvailable === false && (Date.now() - unavailableSince) < UNAVAILABLE_BACKOFF_MS) {
+    return false;
+  }
+
+  const client = activeClient;
+  const writePromise = Promise.resolve()
+    .then(async () => {
+      const { error } = await client
+        .from(TABLE_NAME)
+        .upsert(
+          {
+            store_key: key,
+            payload: JSON.parse(serialized),
+            updated_at: new Date().toISOString()
+          },
+          { onConflict: 'store_key' }
+        );
+
+      if (error) {
+        handleCloudError(error, `upsert(${key})`);
+      } else {
+        cloudAvailable = true;
+        lastCloudError = null;
+      }
+    })
+    .catch(err => {
+      handleCloudError(err, `upsert(${key})`);
+    })
+    .finally(() => {
+      pendingWrites.delete(writePromise);
+    });
+
+  pendingWrites.add(writePromise);
+  return true;
+}
+
+function handleCloudError(err, context) {
+  const msg = (err && err.message) ? String(err.message) : String(err || 'Unknown Supabase error');
+  const code = (err && err.code) ? String(err.code) : '';
+  const isMissingTable = code === '42P01' || code === 'PGRST205' || /lms_state_stores|does not exist|schema cache/i.test(msg);
+
+  cloudAvailable = false;
+  unavailableSince = Date.now();
+  lastCloudError = isMissingTable
+    ? 'Table public.lms_state_stores not found yet. Run supabase/lms-cloud-persistence.sql in Supabase SQL Editor.'
+    : `${context}: ${msg}`;
+
+  if (!isMissingTable) {
+    console.warn(`[cloud-store] ${lastCloudError}`);
+  }
+}
+
+async function hydrateFromCloud({ force = false } = {}) {
+  if (!activeClient) {
+    return { ok: false, mode: 'local' };
+  }
+
+  const now = Date.now();
+  if (cloudAvailable === false && !force && (now - unavailableSince) < UNAVAILABLE_BACKOFF_MS) {
+    return { ok: false, mode: 'fallback', error: lastCloudError };
+  }
+  if (!force && hydratedOnce && (now - lastHydratedAt) < HYDRATE_TTL_MS) {
+    return { ok: true, mode: 'cache', count: cache.size };
+  }
+  if (inFlightHydration) {
+    return inFlightHydration;
+  }
+
+  const client = activeClient;
+  inFlightHydration = (async () => {
+    try {
+      const { data, error } = await client
+        .from(TABLE_NAME)
+        .select('store_key, payload');
+
+      if (error) {
+        handleCloudError(error, 'hydrate');
+        return { ok: false, mode: 'fallback', error: lastCloudError };
+      }
+
+      const rows = Array.isArray(data) ? data : [];
+      // Clear stale keys removed remotely, then repopulate
+      cache.clear();
+      for (const row of rows) {
+        if (!row || !row.store_key || EXCLUDED_KEYS.has(String(row.store_key).toLowerCase())) continue;
+        try {
+          cache.set(String(row.store_key).toLowerCase(), JSON.stringify(row.payload));
+        } catch {
+          // Skip unserializable row
+        }
+      }
+
+      hydratedOnce = true;
+      lastHydratedAt = Date.now();
+      cloudAvailable = true;
+      lastCloudError = null;
+      return { ok: true, mode: 'cloud', count: cache.size };
+    } catch (err) {
+      handleCloudError(err, 'hydrate');
+      return { ok: false, mode: 'fallback', error: lastCloudError };
+    } finally {
+      inFlightHydration = null;
+    }
+  })();
+
+  return inFlightHydration;
+}
+
+async function flushPendingWrites() {
+  if (pendingWrites.size === 0) return;
+  const batch = Array.from(pendingWrites);
+  await Promise.allSettled(batch);
+}
+
+/**
+ * Express middleware:
+ *  1) Hydrates the in-memory store cache from Supabase on cold starts, after TTL,
+ *     or before any write request (POST/PUT/PATCH/DELETE).
+ *  2) Wraps res.end so all queued Supabase writes flush before Vercel freezes
+ *     the serverless function after the HTTP response completes.
+ */
+async function cloudSyncMiddleware(req, res, next) {
+  if (!activeClient) return next();
+  const pathname = req.path || '';
+  if (pathname === '/sw.js' || STATIC_SKIP_REGEX.test(pathname)) {
+    return next();
+  }
+
+  const isWriteMethod = !['GET', 'HEAD', 'OPTIONS'].includes(String(req.method || 'GET').toUpperCase());
+  await hydrateFromCloud({ force: isWriteMethod });
+
+  const origEnd = res.end.bind(res);
+  let endCalled = false;
+  res.end = function (...args) {
+    if (endCalled) return origEnd(...args);
+    endCalled = true;
+    if (pendingWrites.size === 0) {
+      return origEnd(...args);
+    }
+    flushPendingWrites()
+      .catch(() => {})
+      .finally(() => {
+        origEnd(...args);
+      });
+    return res;
+  };
+
+  return next();
+}
+
+function getCloudStatus() {
+  return {
+    configured: Boolean(activeClient),
+    available: cloudAvailable === true,
+    hydrated: hydratedOnce,
+    cachedStoresCount: cache.size,
+    lastHydratedAt: lastHydratedAt ? new Date(lastHydratedAt).toISOString() : null,
+    lastError: lastCloudError
+  };
+}
+
+// Test-only helpers (for cold-start & failover simulation without live network)
+function _setClientForTests(mockClient) {
+  activeClient = mockClient || null;
+  cache.clear();
+  pendingWrites.clear();
+  hydratedOnce = false;
+  lastHydratedAt = 0;
+  cloudAvailable = null;
+  unavailableSince = 0;
+  lastCloudError = null;
+  inFlightHydration = null;
+}
+
+function _simulateColdStartForTests() {
+  cache.clear();
+  hydratedOnce = false;
+  lastHydratedAt = 0;
+  inFlightHydration = null;
+}
+
+module.exports = {
+  TABLE_NAME,
+  normalizeKey,
+  isStoreSynced,
+  getCachedJson,
+  setCachedJson,
+  hydrateFromCloud,
+  flushPendingWrites,
+  cloudSyncMiddleware,
+  getCloudStatus,
+  _setClientForTests,
+  _simulateColdStartForTests
+};

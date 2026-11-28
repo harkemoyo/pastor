@@ -7,6 +7,8 @@ const { requireAdmin, requireSuperAdmin, requireTeacher } = require('../middlewa
 const { supabaseAdmin } = require('../config/supabase');
 const { getTeachers, findTeacherByUsername, resolveModuleInstructor } = require('../utils/instructors');
 const {
+  readLocalJson,
+  writeLocalJson,
   getCustomLessonsSync,
   saveCustomLesson,
   deleteCustomLesson,
@@ -279,27 +281,27 @@ function saveUsers(users) {
 }
 
 function getCoursesData() {
-  return readJson(COURSES_FILE, { courses: [], tasks: [] });
+  return readLocalJson('courses.json', { courses: [], tasks: [] });
 }
 
 function saveCoursesData(data) {
-  return writeJson(COURSES_FILE, data);
+  return writeLocalJson('courses.json', data);
 }
 
 function getEnrolments() {
-  return readJson(ENROLMENTS_FILE, []);
+  return readLocalJson('enrolments.json', []);
 }
 
 function saveEnrolments(enrolments) {
-  return writeJson(ENROLMENTS_FILE, enrolments);
+  return writeLocalJson('enrolments.json', enrolments);
 }
 
 function getActivityLog() {
-  return readJson(ACTIVITY_FILE, []);
+  return readLocalJson('activity-log.json', []);
 }
 
 function saveActivityLog(logs) {
-  return writeJson(ACTIVITY_FILE, logs);
+  return writeLocalJson('activity-log.json', logs);
 }
 
 function buildFullName(user) {

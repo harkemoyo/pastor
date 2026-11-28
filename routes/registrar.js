@@ -10,6 +10,7 @@ const {
   getActiveTerm,
   getEastAfricaNow
 } = require('../utils/lms-store');
+const { getCloudStatus } = require('../utils/cloud-store');
 const {
   FEE_STATUSES,
   FEE_STATUS_LABELS,
@@ -42,7 +43,7 @@ function readJsonSafe(filePath, fallback) {
 }
 
 function getCoursesList() {
-  const data = readJsonSafe(COURSES_FILE, { courses: [] });
+  const data = readLocalJson('courses.json', { courses: [] });
   return Array.isArray(data.courses) ? data.courses.filter(c => c.status !== 'archived' && !c.archived) : [];
 }
 
@@ -373,6 +374,10 @@ router.post('/admin/assignments/:id/delete', requireAdmin, (req, res) => {
     'assignment'
   );
   res.redirect('/admin/assignments?success=' + encodeURIComponent('Teacher cohort assignment removed.'));
+});
+
+router.get('/admin/cloud-status', requireAdmin, (req, res) => {
+  res.json(getCloudStatus());
 });
 
 module.exports = router;

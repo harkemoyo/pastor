@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const { attachUser } = require('./middleware/auth');
 const { feeAccessGuard } = require('./middleware/fees');
+const { cloudSyncMiddleware } = require('./utils/cloud-store');
 const authRoutes = require('./routes/auth');
 const coursesRoutes = require('./routes/courses');
 const adminRoutes = require('./routes/admin');
@@ -43,6 +44,9 @@ app.use(express.static(path.join(__dirname, 'public')));
 // Body parsing middleware
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 app.use(express.json({ limit: '5mb' }));
+
+// Cloud state sync middleware (hydrates Supabase stores on cold starts & flushes writes before response ends)
+app.use(cloudSyncMiddleware);
 
 const SESSION_SECRET = process.env.SESSION_SECRET || 'pastors-lms-secure-key-nairobi-2026';
 const AUTH_COOKIE_NAME = 'pastors_auth';

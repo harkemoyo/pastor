@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { requireTeacher } = require('../middleware/auth');
 const { supabaseAdmin } = require('../config/supabase');
+const { readLocalJson } = require('../utils/lms-store');
 const {
   formatWhatsAppDigits,
   getTeacherAssignments,
@@ -53,9 +54,9 @@ async function getAllStudents() {
 // GET /teacher/classes - Teacher's Assigned Courses, Modules & Student Contact Roster
 router.get('/classes', requireTeacher, async (req, res) => {
   const user = req.session.user;
-  const coursesData = readJson(COURSES_FILE, { courses: [] });
+  const coursesData = readLocalJson('courses.json', { courses: [] });
   const allCourses = coursesData.courses || [];
-  const enrolments = readJson(ENROLMENTS_FILE, []);
+  const enrolments = readLocalJson('enrolments.json', []);
   const allStudents = await getAllStudents();
   const isStaffAdmin = ['admin', 'super_admin'].includes(user.role);
 

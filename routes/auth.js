@@ -527,6 +527,9 @@ router.post('/register', async (req, res) => {
       email: cleanEmail,
       password: cleanPass,
       email_confirm: true,
+      app_metadata: {
+        role: 'student'
+      },
       user_metadata: {
         full_name: cleanFullName,
         username,
@@ -537,8 +540,7 @@ router.post('/register', async (req, res) => {
         cohort: cleanCohort,
         church_size: cleanChurchSize,
         age: cleanAge,
-        profile_picture: profilePictureUrl,
-        role: 'student'
+        profile_picture: profilePictureUrl
       }
     });
 
@@ -842,11 +844,11 @@ router.post('/login', async (req, res) => {
           const fullName = profileRow?.full_name || localMatched?.full_name || data.user.user_metadata?.full_name || cleanUsername;
           const resolvedUsername = profileRow?.username || localMatched?.username || data.user.user_metadata?.username || cleanUsername;
 
+          // Never trust user-editable user_metadata for role authorization (Supabase security rule)
           const candidateRoles = [
             profileRow?.role,
             data.user.app_metadata?.role,
             localMatched?.role,
-            data.user.user_metadata?.role,
             (data.user.email && data.user.email.toLowerCase() === 'info@intendiscafrica.org') ? 'super_admin' : null,
             /\b(ida\s+office\s+admin|system\s+admin)\b/i.test(`${fullName} ${profileRow?.ministry_role || ''}`) ? 'super_admin' : null,
             /^a\d{6,}$/i.test(resolvedUsername) ? 'admin' : null,
@@ -854,6 +856,16 @@ router.post('/login', async (req, res) => {
           ].filter(Boolean);
           const rolePriority = ['super_admin', 'admin', 'teacher', 'student'];
           const role = rolePriority.find(r => candidateRoles.includes(r)) || 'student';
+          const resolvedStatus = String(profileRow?.status || localMatched?.status || 'active').toLowerCase();
+          if (['suspended', 'rejected'].includes(resolvedStatus)) {
+            return res.render('login', {
+              error: 'Your account is currently suspended or inactive. Please contact the Academic Registrar on WhatsApp for assistance.',
+              title: 'Sign In | Pastors LMS',
+              username: cleanUsername,
+              registeredPastors: getRegisteredPastors()
+            });
+          }
+          const resolvedStudentId = profileRow?.student_id || localMatched?.student_id || resolvedUsername;
           const countryCode =
             resolveUserCountryCode(profileRow) ||
             resolveUserCountryCode(localMatched) ||
@@ -892,6 +904,7 @@ router.post('/login', async (req, res) => {
           req.session.user = {
             id: data.user.id,
             username: resolvedUsername,
+            student_id: resolvedStudentId,
             email: data.user.email,
             full_name: fullName,
             role,
@@ -955,6 +968,15 @@ router.post('/login', async (req, res) => {
   }
 
   if (matchedUser) {
+    const matchedStatus = String(matchedUser.status || 'active').toLowerCase();
+    if (['suspended', 'rejected'].includes(matchedStatus)) {
+      return res.render('login', {
+        error: 'Your account is currently suspended or inactive. Please contact the Academic Registrar on WhatsApp for assistance.',
+        title: 'Sign In | Pastors LMS',
+        username: cleanUsername,
+        registeredPastors: getRegisteredPastors()
+      });
+    }
     const initials = (matchedUser.full_name || matchedUser.email || 'Pastor')
       .split(' ')
       .map(part => part[0])
@@ -965,6 +987,7 @@ router.post('/login', async (req, res) => {
     req.session.user = {
       id: matchedUser.username,
       username: matchedUser.username,
+      student_id: matchedUser.student_id || matchedUser.username,
       email: matchedUser.email,
       full_name: matchedUser.full_name,
       role: matchedUser.role || 'student',

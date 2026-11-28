@@ -7,6 +7,8 @@ const { requireAuth } = require('../middleware/auth');
 const { getCourseModulesWithTopics } = require('../data/course-content');
 const { findTeacherByUsername, resolveModuleInstructor } = require('../utils/instructors');
 const {
+  readLocalJson,
+  writeLocalJson,
   getEnrolledCoursesForUser,
   isCourseEnrolled,
   getEastAfricaNow,
@@ -57,29 +59,18 @@ function readJsonSafe(filePath, fallback) {
 }
 
 function getCourseMessages(courseId) {
-  let all = readJsonSafe(MESSAGES_FILE, null);
-  if (!Array.isArray(all)) all = readJsonSafe(FALLBACK_MESSAGES_FILE, []);
+  let all = readLocalJson('course-messages.json', []);
+  if (!Array.isArray(all)) all = [];
   return all
     .filter(m => Number(m.course_id) === Number(courseId))
     .sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
 }
 
 function saveCourseMessage(msg) {
-  let all = readJsonSafe(MESSAGES_FILE, null);
-  if (!Array.isArray(all)) all = readJsonSafe(FALLBACK_MESSAGES_FILE, []);
+  let all = readLocalJson('course-messages.json', []);
+  if (!Array.isArray(all)) all = [];
   all.unshift(msg);
-  const payload = JSON.stringify(all.slice(0, 200), null, 2);
-  try {
-    fs.writeFileSync(MESSAGES_FILE, payload, 'utf8');
-    return true;
-  } catch {
-    try {
-      fs.writeFileSync(FALLBACK_MESSAGES_FILE, payload, 'utf8');
-      return true;
-    } catch {
-      return false;
-    }
-  }
+  return writeLocalJson('course-messages.json', all.slice(0, 200));
 }
 
 function formatRelativeTime(isoStr) {
@@ -145,15 +136,13 @@ function buildCourseClasslist(rawCourse, course) {
   };
 }
 
-// Helper to get courses and tasks data
+// Helper to get courses and tasks data (cloud-synced via lms-store)
 function getLMSData() {
-  try {
-    const raw = fs.readFileSync(COURSES_FILE, 'utf8');
-    return JSON.parse(raw);
-  } catch (err) {
-    console.error('Error reading courses.json:', err);
-    return { courses: [], tasks: [] };
+  const data = readLocalJson('courses.json', null);
+  if (data && typeof data === 'object' && Array.isArray(data.courses)) {
+    return data;
   }
+  return { courses: [], tasks: [] };
 }
 
 function parseCookies(cookieHeader) {
@@ -181,6 +170,10 @@ function getUserKey(req) {
 }
 
 function readAllProgressFromDisk() {
+  const cloudOrLocal = readLocalJson('student-progress.json', null);
+  if (cloudOrLocal && typeof cloudOrLocal === 'object' && !Array.isArray(cloudOrLocal)) {
+    return cloudOrLocal;
+  }
   let combined = {};
   for (const file of [PROGRESS_FILE, FALLBACK_PROGRESS_FILE]) {
     try {
@@ -232,17 +225,7 @@ function saveStudentProgress(req, res, userProg) {
   const userKey = getUserKey(req);
   const allDisk = readAllProgressFromDisk();
   allDisk[userKey] = userProg;
-  const serialized = JSON.stringify(allDisk, null, 2);
-
-  try {
-    fs.writeFileSync(PROGRESS_FILE, serialized, 'utf8');
-  } catch {
-    try {
-      fs.writeFileSync(FALLBACK_PROGRESS_FILE, serialized, 'utf8');
-    } catch {
-      // Cookie backup below keeps progress intact on read-only filesystems
-    }
-  }
+  writeLocalJson('student-progress.json', allDisk);
 
   try {
     const compact = Buffer.from(JSON.stringify({ u: userKey, m: userProg }), 'utf8').toString('base64url');

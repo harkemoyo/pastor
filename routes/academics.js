@@ -68,12 +68,8 @@ const USERS_FILE = path.join(__dirname, '../data/users.json');
 const PROGRESS_FILE = path.join(__dirname, '../data/student-progress.json');
 
 function getCourses() {
-  try {
-    const raw = JSON.parse(fs.readFileSync(COURSES_FILE, 'utf8'));
-    return raw.courses || [];
-  } catch {
-    return [];
-  }
+  const data = readLocalJson('courses.json', { courses: [] });
+  return (data && Array.isArray(data.courses)) ? data.courses : [];
 }
 
 async function resolveStudentRecord(identifier) {

@@ -156,11 +156,21 @@ function findLocalUserForSession(sessionUser) {
   }
 }
 
+function wantsJsonResponse(req) {
+  const accept = String((req && req.get && req.get('accept')) || '');
+  return (req && typeof req.path === 'string' && req.path.startsWith('/api/')) ||
+    Boolean(req && req.xhr) ||
+    (accept.includes('application/json') && !accept.includes('text/html'));
+}
+
 function requireAuth(req, res, next) {
   if (req.session && req.session.user) {
     return next();
   }
   console.log(`[AUTH] Unauthenticated access to ${req.originalUrl}. Session exists: ${!!req.session}, User: ${!!req.session?.user}. Redirecting to /login`);
+  if (wantsJsonResponse(req)) {
+    return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+  }
   return res.redirect('/login');
 }
 
@@ -172,12 +182,22 @@ function requireAdmin(req, res, next) {
     return next();
   }
 
+  if (wantsJsonResponse(req)) {
+    return res.status(req.session && req.session.user ? 403 : 401).json({
+      error: req.session && req.session.user ? 'Administrator access required.' : 'Authentication required.'
+    });
+  }
   return res.redirect('/login?error=admin_required');
 }
 
 function requireSuperAdmin(req, res, next) {
   if (req.session && req.session.user && req.session.user.role === 'super_admin') {
     return next();
+  }
+  if (wantsJsonResponse(req)) {
+    return res.status(req.session && req.session.user ? 403 : 401).json({
+      error: req.session && req.session.user ? 'Super Admin access required.' : 'Authentication required.'
+    });
   }
   if (req.session && req.session.user && req.session.user.role === 'admin') {
     const backUrl = req.get('referer') || '/admin/courses';
@@ -195,6 +215,11 @@ function requireTeacher(req, res, next) {
     return next();
   }
 
+  if (wantsJsonResponse(req)) {
+    return res.status(req.session && req.session.user ? 403 : 401).json({
+      error: req.session && req.session.user ? 'Instructor access required.' : 'Authentication required.'
+    });
+  }
   if (req.session && req.session.user) {
     return res.redirect('/library');
   }

@@ -25,6 +25,8 @@ create table if not exists public.courses (
   end_date date,
   status text not null default 'current' check (status in ('current', 'past', 'upcoming', 'active', 'inactive', 'archived')),
   capacity integer,
+  prerequisite_code text,
+  grade_weights jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -79,9 +81,11 @@ create table if not exists public.enrolments (
   student_username text not null,
   student_id text,
   course_id bigint not null references public.courses(id) on delete cascade,
-  status text not null default 'active' check (status in ('active', 'completed', 'dropped', 'removed')),
+  term_code text,
+  status text not null default 'active' check (status in ('active', 'completed', 'dropped', 'removed', 'withdrawn')),
   enrolled_at timestamptz not null default now(),
   completed_at timestamptz,
+  withdrawn_at timestamptz,
   unique (student_username, course_id)
 );
 
@@ -226,8 +230,21 @@ alter table public.transcript_records enable row level security;
 drop policy if exists "Admins manage transcript records" on public.transcript_records;
 create policy "Admins manage transcript records" on public.transcript_records
   for all to authenticated
-  using ((select auth.jwt() ->> 'role') in ('admin', 'super_admin'))
-  with check ((select auth.jwt() ->> 'role') in ('admin', 'super_admin'));
+  using ((select auth.jwt() -> 'app_metadata' ->> 'role') in ('admin', 'super_admin'))
+  with check ((select auth.jwt() -> 'app_metadata' ->> 'role') in ('admin', 'super_admin'));
+
+-- 11c. Unified Cloud State Store (server-side service_role only; zero public API access)
+create table if not exists public.lms_state_stores (
+  store_key text primary key,
+  payload jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists lms_state_stores_updated_at_idx
+  on public.lms_state_stores (updated_at desc);
+
+alter table public.lms_state_stores enable row level security;
+revoke all on table public.lms_state_stores from anon, authenticated;
 
 -- 12. Enable Row Level Security (RLS) on all tables
 alter table public.courses enable row level security;
@@ -267,18 +284,18 @@ drop policy if exists "Authenticated read discussions" on public.discussion_post
 create policy "Authenticated read discussions" on public.discussion_posts
   for select to authenticated using (true);
 
--- Admin / Super Admin management policies using cached (select auth.jwt())
+-- Admin / Super Admin management policies using cached app_metadata claim
 drop policy if exists "Admins manage courses" on public.courses;
 create policy "Admins manage courses" on public.courses
   for all to authenticated
-  using ((select auth.jwt() ->> 'role') in ('admin', 'super_admin'))
-  with check ((select auth.jwt() ->> 'role') in ('admin', 'super_admin'));
+  using ((select auth.jwt() -> 'app_metadata' ->> 'role') in ('admin', 'super_admin'))
+  with check ((select auth.jwt() -> 'app_metadata' ->> 'role') in ('admin', 'super_admin'));
 
 drop policy if exists "Admins manage submissions" on public.submissions;
 create policy "Admins manage submissions" on public.submissions
   for all to authenticated
-  using ((select auth.jwt() ->> 'role') in ('teacher', 'admin', 'super_admin'))
-  with check ((select auth.jwt() ->> 'role') in ('teacher', 'admin', 'super_admin'));
+  using ((select auth.jwt() -> 'app_metadata' ->> 'role') in ('teacher', 'admin', 'super_admin'))
+  with check ((select auth.jwt() -> 'app_metadata' ->> 'role') in ('teacher', 'admin', 'super_admin'));
 
 -- 13. Profile Pictures & Library Files Storage Buckets (for Vercel cloud uploads)
 insert into storage.buckets (id, name, public)
