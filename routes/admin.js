@@ -5,7 +5,8 @@ const path = require('path');
 const bcrypt = require('bcrypt');
 const { requireAdmin, requireSuperAdmin, requireTeacher } = require('../middleware/auth');
 const { supabaseAdmin } = require('../config/supabase');
-const { getTeachers, findTeacherByUsername, resolveModuleInstructor } = require('../utils/instructors');
+const { getTeachers, findTeacherByUsername, resolveModuleInstructor, formatWhatsAppDigits } = require('../utils/instructors');
+const { createResetCode, getActiveResetCodeMeta } = require('../utils/reset-codes');
 const {
   readLocalJson,
   writeLocalJson,
@@ -894,6 +895,17 @@ router.get('/students/:studentId', requireAdmin, async (req, res) => {
     feeAccount: getFeeAccount(student.username || student.student_id),
     feeStatusLabels: FEE_STATUS_LABELS,
     academicProfile: getStudentAcademicProfile(student.username || student.student_id),
+    activeResetCodeMeta: getActiveResetCodeMeta(student.username || student.student_id),
+    issuedResetCode: req.query.reset_code || null,
+    resetCodeWaUrl: (() => {
+      if (!req.query.reset_code) return '';
+      const digits = formatWhatsAppDigits(student.phone || '');
+      if (!digits) return '';
+      const msg = encodeURIComponent(
+        `Grace and peace ${buildFullName(student)}! Your Pastors LMS one-time password reset code is ${req.query.reset_code} (valid 30 minutes). Open Pastors LMS -> Forgot Password, enter your username (@${student.username || student.student_id}), this code, and choose a new password.`
+      );
+      return `https://wa.me/${digits}?text=${msg}`;
+    })(),
     mentors: getUsers().filter(u => ['teacher', 'admin', 'super_admin'].includes(u.role)),
     standing: await (async () => {
       const uname = student.username || student.student_id;
@@ -940,6 +952,30 @@ router.post('/students/:studentId/academics', requireAdmin, async (req, res) => 
     targetId: key
   });
   res.redirect(`/admin/students/${encodeURIComponent(key)}?success=${encodeURIComponent('Academic program track, cohort & pastoral mentor updated.')}`);
+});
+
+// POST /admin/students/:studentId/reset-code - Generate single-use 30-min password reset code
+router.post('/students/:studentId/reset-code', requireAdmin, async (req, res) => {
+  const student = await findStudent(req.params.studentId);
+  if (!student) return res.redirect('/admin/students');
+  const key = student.username || student.student_id;
+  if (['admin', 'super_admin'].includes(student.role)) {
+    return res.redirect(`/admin/students/${encodeURIComponent(key)}?error=${encodeURIComponent('For security, administrator passwords cannot be reset via student reset codes.')}`);
+  }
+  const issued = createResetCode(key, {
+    issuedBy: req.session.user.full_name || req.session.user.username,
+    studentName: buildFullName(student)
+  });
+  appendActivity({
+    adminUsername: req.session.user.username,
+    adminName: req.session.user.full_name,
+    action: `Issued 30-minute one-time password reset code for ${buildFullName(student)}`,
+    targetType: 'student',
+    targetId: key
+  });
+  res.redirect(
+    `/admin/students/${encodeURIComponent(key)}?reset_code=${encodeURIComponent(issued.code)}&success=${encodeURIComponent('One-time password reset code generated (valid 30 minutes). Share it privately with the pastor.')}`
+  );
 });
 
 router.post('/students/:studentId/role', requireAdmin, async (req, res) => {

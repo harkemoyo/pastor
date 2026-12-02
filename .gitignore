@@ -110,5 +110,9 @@ Thumbs.db
 # Temporary files
 tmp/
 temp/
+cookies.txt
+admin-students.html
+approvals.html
+approve.html
 data/.sessions.json
 data/student-progress.json

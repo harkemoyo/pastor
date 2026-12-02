@@ -599,6 +599,7 @@ const courseContent = {
 };
 
 const { getCustomLessonsSync } = require('../utils/lms-store');
+const { sanitizeRichHtml } = require('../utils/sanitize-html');
 
 function escapeHtml(str) {
   return String(str || '')
@@ -653,7 +654,7 @@ const INTEGRITY_PLEDGE_HTML = `
 function buildCustomLessonHtml(lesson) {
   const safeTitle = escapeHtml(lesson.title);
   const safeScripture = escapeHtml(lesson.scripture_ref);
-  const bodyHtml = lesson.content_html || '';
+  const bodyHtml = sanitizeRichHtml(lesson.content_html || '');
 
   let html = '';
   if (lesson.due_date || lesson.max_score || lesson.is_practice || lesson.min_progress_to_unlock) {

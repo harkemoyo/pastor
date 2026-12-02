@@ -4,6 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { supabaseAdmin } = require('../config/supabase');
 const { getCachedJson, setCachedJson } = require('./cloud-store');
+const { sanitizeRichHtml } = require('./sanitize-html');
 
 const DATA_DIR = path.join(__dirname, '../data');
 
@@ -701,7 +702,7 @@ async function saveCustomLesson(payload) {
     topic_type: ['reading', 'assignment', 'journal', 'quiz', 'discussion', 'exam'].includes(payload.topic_type)
       ? payload.topic_type
       : 'reading',
-    content_html: payload.content_html || '',
+    content_html: sanitizeRichHtml(payload.content_html || ''),
     scripture_ref: (payload.scripture_ref || '').trim(),
     quiz_questions: Array.isArray(payload.quiz_questions) ? payload.quiz_questions : [],
     max_score: Number(payload.max_score) > 0 ? Number(payload.max_score) : 100,

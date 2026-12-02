@@ -3,6 +3,13 @@ const router = express.Router();
 const fs = require('fs');
 const path = require('path');
 const { requireAuth, requireTeacher, requireAdmin } = require('../middleware/auth');
+const { createRateLimiter } = require('../middleware/security');
+const verifyQrLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  keyPrefix: 'verify-qr',
+  message: 'Too many transcript verification lookups. Please wait a few minutes and try again.'
+});
 const { supabaseAdmin } = require('../config/supabase');
 const { getTeacherAssignments, findTeacherByUsername, formatWhatsAppDigits } = require('../utils/instructors');
 const { getTeacherCohortScopes, studentInCohortScope } = require('../utils/registrar-store');
@@ -1167,7 +1174,7 @@ router.post('/admin/students/:studentId/transcript/save', requireAdmin, async (r
 });
 
 // GET /verify/:code - PUBLIC Zero-Breach Transcript QR Verification Endpoint
-router.get('/verify/:code', async (req, res) => {
+router.get('/verify/:code', verifyQrLimiter, async (req, res) => {
   res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 

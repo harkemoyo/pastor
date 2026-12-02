@@ -6,7 +6,30 @@ const path = require('path');
 const bcrypt = require('bcrypt');
 const { supabase, supabaseAdmin } = require('../config/supabase');
 const { resolveUserCountryCode } = require('../middleware/auth');
+const { createRateLimiter } = require('../middleware/security');
 const { uploadProfilePictureToStorage } = require('../utils/lms-store');
+const { verifyAndConsumeResetCode } = require('../utils/reset-codes');
+
+const loginLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  keyPrefix: 'auth-login',
+  message: 'Too many sign-in attempts. Please wait 15 minutes or message the Registrar on WhatsApp for help.'
+});
+
+const forgotLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 8,
+  keyPrefix: 'auth-forgot',
+  message: 'Too many password reset attempts. Please wait 15 minutes and try again.'
+});
+
+const registerLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  keyPrefix: 'auth-register',
+  message: 'Too many registration attempts from this network. Please wait a few minutes and try again.'
+});
 
 const USERS_FILE = path.join(__dirname, '../data/users.json');
 const FALLBACK_USERS_FILE = path.join(os.tmpdir(), 'pastors-lms-users.json');
@@ -191,31 +214,16 @@ router.get('/login', (req, res) => {
   if (req.session && req.session.user) {
     return res.redirect('/');
   }
-  
+
   let error = null;
   if (req.query.error === 'admin_required') {
     error = 'Administrator access required. Please sign in with an admin account.';
   }
 
-  // Pass active registered pastors (without sensitive passwords) so returning pastors can quickly select their name
-  const allUsers = getUsers();
-  const registeredPastors = allUsers
-    .filter(u => u.status === 'active' || u.approval_status === 'approved' || !u.approval_status)
-    .map(u => ({
-      username: u.username,
-      full_name: u.full_name || 'Pastor',
-      email: u.email || '',
-      phone: u.phone || '',
-      church_name: u.church_name || '',
-      role: u.role || 'student',
-      country_code: resolveUserCountryCode(u) || 'KE'
-    }));
-  
   res.render('login', {
     error: error,
     title: 'Sign In | Pastors LMS',
-    username: req.query.username || '',
-    registeredPastors: registeredPastors
+    username: req.query.username || ''
   });
 });
 
@@ -229,79 +237,105 @@ router.get('/forgot-password', (req, res) => {
   });
 });
 
-// POST /forgot-password (Identity-Verified Password Reset)
-router.post('/forgot-password', async (req, res) => {
-  const { identifier, phone, new_password, confirm_password } = req.body;
-  const cleanId = (identifier || '').trim().replace(/^@+/, '');
-  const cleanPhone = (phone || '').trim();
-  const cleanNewPass = (new_password || '').trim();
-  const cleanConfirmPass = (confirm_password || '').trim();
+// POST /forgot-password (Secure Registrar One-Time Code OR Signed Email Reset Link)
+router.post('/forgot-password', forgotLimiter, async (req, res) => {
+  const resetMode = String(req.body.reset_mode || 'code').trim().toLowerCase();
+  const cleanId = String(req.body.identifier || '').trim().replace(/^@+/, '');
 
   const renderForgotError = (msg) => res.render('forgot-password', {
     title: 'Forgot Password | Pastors LMS',
     error: msg,
     success: null,
-    identifier: cleanId,
-    phone: cleanPhone
+    identifier: cleanId
   });
 
-  if (!cleanId || !cleanPhone) {
-    return renderForgotError('Please enter both your email/username AND your registered phone number to verify your identity.');
+  if (!cleanId) {
+    return renderForgotError('Please enter your registered email address or student username.');
   }
 
+  const inputLower = cleanId.toLowerCase();
+
+  // Mode B: Signed Email Reset Link via Supabase Auth (non-enumerating response)
+  if (resetMode === 'email') {
+    let targetEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanId) ? inputLower : null;
+    if (!targetEmail) {
+      const localMatch = getUsers().find(u =>
+        (u.username && u.username.toLowerCase() === inputLower) ||
+        (u.student_id && u.student_id.toLowerCase() === inputLower)
+      );
+      if (localMatch && localMatch.email && !['admin', 'super_admin'].includes(localMatch.role)) {
+        targetEmail = localMatch.email;
+      } else if (supabaseAdmin || supabase) {
+        try {
+          const lookupClient = supabaseAdmin || supabase;
+          const { data } = await lookupClient
+            .from('students')
+            .select('email, role')
+            .or(`username.ilike.${cleanId},student_id.ilike.${cleanId}`)
+            .limit(1)
+            .maybeSingle();
+          if (data && data.email && !['admin', 'super_admin'].includes(data.role)) {
+            targetEmail = data.email;
+          }
+        } catch {
+          // keep generic response
+        }
+      }
+    }
+
+    if (supabase && targetEmail) {
+      try {
+        const proto = String(req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http')).split(',')[0].trim();
+        const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000').split(',')[0].trim();
+        await supabase.auth.resetPasswordForEmail(targetEmail, {
+          redirectTo: `${proto}://${host}/login`
+        });
+      } catch (err) {
+        console.warn('Supabase resetPasswordForEmail warning:', err.message);
+      }
+    }
+
+    return res.render('forgot-password', {
+      title: 'Forgot Password | Pastors LMS',
+      error: null,
+      success: {
+        heading: 'Check Your Email Inbox',
+        message: 'If an active student account matches what you entered, a secure password reset link has been sent to your registered email. If you do not use email, message the Registrar on WhatsApp to receive a 1-time reset code.'
+      },
+      identifier: cleanId
+    });
+  }
+
+  // Mode A: Cryptographic Single-Use Registrar Reset Code (30-min TTL, SHA-256 hashed)
+  const cleanCode = String(req.body.reset_code || '').trim();
+  const cleanNewPass = String(req.body.new_password || '').trim();
+  const cleanConfirmPass = String(req.body.confirm_password || '').trim();
+
+  if (!cleanCode) {
+    return renderForgotError('A Registrar One-Time Reset Code is required to reset your password here. Tap WhatsApp below to request a code from the Registrar, or use the Email Reset option.');
+  }
   if (!cleanNewPass || !cleanConfirmPass) {
     return renderForgotError('Please enter and confirm your new password.');
   }
-
   if (cleanNewPass.length < 6) {
     return renderForgotError('Your new password must be at least 6 characters.');
   }
-
   if (cleanNewPass !== cleanConfirmPass) {
     return renderForgotError('New password and confirmation password do not match.');
   }
 
-  const inputLower = cleanId.toLowerCase();
-  const verifyPhone = normalizePhone(cleanPhone);
-  if (!verifyPhone || verifyPhone.length < 9) {
-    return renderForgotError('Please enter a valid registered phone number for verification.');
-  }
-
-  let targetEmail = cleanId.includes('@') ? inputLower : null;
-  let pastorName = 'Pastor';
-  let loginHandle = cleanId;
-  let resetSucceeded = false;
-
-  // 1. Check local users.json — MUST match BOTH (email/username/student_id) AND registered phone!
   const users = getUsers();
-  const matchedIndex = users.findIndex(u => {
-    const matchIdOrEmail =
-      (u.username && u.username.toLowerCase() === inputLower) ||
-      (u.student_id && u.student_id.toLowerCase() === inputLower) ||
-      (u.email && u.email.toLowerCase() === inputLower);
-    const matchPhone = u.phone && normalizePhone(u.phone) === verifyPhone;
-    return matchIdOrEmail && matchPhone;
-  });
+  const matchedIndex = users.findIndex(u =>
+    (u.username && u.username.toLowerCase() === inputLower) ||
+    (u.student_id && u.student_id.toLowerCase() === inputLower) ||
+    (u.email && u.email.toLowerCase() === inputLower)
+  );
+  const localMatched = matchedIndex >= 0 ? users[matchedIndex] : null;
 
-  if (matchedIndex >= 0) {
-    const matched = users[matchedIndex];
-    if (['admin', 'super_admin'].includes(matched.role)) {
-      return renderForgotError('For security, administrator passwords cannot be reset through the public form.');
-    }
-    targetEmail = matched.email || targetEmail;
-    pastorName = matched.full_name || 'Pastor';
-    loginHandle = matched.username || matched.email || cleanId;
-    users[matchedIndex].password = bcrypt.hashSync(cleanNewPass, 10);
-    saveUsersList(users);
-    resetSucceeded = true;
-  }
-
-  // 2. Also check & update in Supabase Auth if configured (requiring BOTH identifier + phone match)
+  let studentRow = null;
   if (supabaseAdmin || supabase) {
     try {
       const lookupClient = supabaseAdmin || supabase;
-      let studentRow = null;
-
       for (const col of ['username', 'student_id', 'email']) {
         const { data } = await lookupClient.from('students').select('*').ilike(col, cleanId).limit(1).maybeSingle();
         if (data) {
@@ -309,77 +343,83 @@ router.post('/forgot-password', async (req, res) => {
           break;
         }
       }
+    } catch (err) {
+      console.warn('Supabase student lookup notice during password reset:', err.message);
+    }
+  }
 
-      if (studentRow) {
-        if (['admin', 'super_admin'].includes(studentRow.role)) {
-          return renderForgotError('For security, administrator passwords cannot be reset through the public form.');
-        }
-        const rowPhone = normalizePhone(studentRow.phone || '');
-        if (!rowPhone || rowPhone !== verifyPhone) {
-          studentRow = null; // Phone number did not match!
-        } else {
-          targetEmail = studentRow.email || targetEmail;
-          pastorName = studentRow.full_name || pastorName;
-          loginHandle = studentRow.username || studentRow.email || loginHandle;
-        }
+  const targetAccount = studentRow || localMatched;
+  if (!targetAccount) {
+    return renderForgotError('Invalid reset details. Please check your username/email and Registrar reset code.');
+  }
+  if (['admin', 'super_admin'].includes(targetAccount.role) || (localMatched && ['admin', 'super_admin'].includes(localMatched.role))) {
+    return renderForgotError('For security, administrator passwords cannot be reset through the public form.');
+  }
+
+  const resolvedKey = targetAccount.username || targetAccount.student_id || inputLower;
+  const codeCheck = verifyAndConsumeResetCode(resolvedKey, cleanCode);
+  if (!codeCheck.valid) {
+    return renderForgotError(codeCheck.reason);
+  }
+
+  let resetSucceeded = false;
+  const targetEmail = (studentRow && studentRow.email) || (localMatched && localMatched.email) || (cleanId.includes('@') ? inputLower : null);
+  const pastorName = (studentRow && studentRow.full_name) || (localMatched && localMatched.full_name) || 'Pastor';
+  const loginHandle = resolvedKey;
+
+  if (matchedIndex >= 0) {
+    users[matchedIndex].password = bcrypt.hashSync(cleanNewPass, 10);
+    saveUsersList(users);
+    resetSucceeded = true;
+  }
+
+  if (supabaseAdmin && targetEmail) {
+    try {
+      let authUserId = studentRow?.auth_user_id || null;
+      if (!authUserId) {
+        const { data: listData } = await supabaseAdmin.auth.admin.listUsers({ perPage: 200 });
+        const existingAuth = (listData?.users || []).find(
+          u => u.email && u.email.toLowerCase() === targetEmail.toLowerCase()
+        );
+        if (existingAuth) authUserId = existingAuth.id;
       }
 
-      if (supabaseAdmin && targetEmail && (studentRow || matchedIndex >= 0)) {
-        let authUserId = studentRow?.auth_user_id || null;
-        if (!authUserId) {
-          const { data: listData } = await supabaseAdmin.auth.admin.listUsers({ perPage: 200 });
-          const existingAuth = (listData?.users || []).find(
-            u => u.email && u.email.toLowerCase() === targetEmail.toLowerCase()
-          );
-          if (existingAuth) {
-            authUserId = existingAuth.id;
-          }
-        }
-
-        if (authUserId) {
-          const { error: updateErr } = await supabaseAdmin.auth.admin.updateUserById(authUserId, {
-            password: cleanNewPass,
-            email_confirm: true
-          });
-          if (!updateErr) {
-            resetSucceeded = true;
-          } else {
-            console.warn('Supabase updateUserById warning:', updateErr.message);
-          }
-        } else {
-          const { data: createdAuth, error: createErr } = await supabaseAdmin.auth.admin.createUser({
-            email: targetEmail,
-            password: cleanNewPass,
-            email_confirm: true,
-            user_metadata: {
-              full_name: pastorName,
-              username: loginHandle
-            }
-          });
-          if (!createErr && createdAuth?.user) {
-            resetSucceeded = true;
-            if (studentRow && studentRow.id) {
-              await supabaseAdmin.from('students').update({ auth_user_id: createdAuth.user.id }).eq('id', studentRow.id);
-            }
+      if (authUserId) {
+        const { error: updateErr } = await supabaseAdmin.auth.admin.updateUserById(authUserId, {
+          password: cleanNewPass,
+          email_confirm: true
+        });
+        if (!updateErr) resetSucceeded = true;
+      } else {
+        const { data: createdAuth, error: createErr } = await supabaseAdmin.auth.admin.createUser({
+          email: targetEmail,
+          password: cleanNewPass,
+          email_confirm: true,
+          app_metadata: { role: 'student' },
+          user_metadata: { full_name: pastorName, username: loginHandle }
+        });
+        if (!createErr && createdAuth?.user) {
+          resetSucceeded = true;
+          if (studentRow && studentRow.id) {
+            await supabaseAdmin.from('students').update({ auth_user_id: createdAuth.user.id }).eq('id', studentRow.id);
           }
         }
       }
     } catch (err) {
-      console.warn('Supabase password reset error:', err.message);
+      console.warn('Supabase password reset update error:', err.message);
     }
   }
 
   if (!resetSucceeded) {
-    return renderForgotError('Verification failed: the email/username and registered phone number did not match our records.');
+    return renderForgotError('Could not update your password right now. Please contact the Registrar for assistance.');
   }
 
   return res.render('forgot-password', {
     title: 'Forgot Password | Pastors LMS',
     error: null,
     success: {
-      message: `Your password for ${pastorName} (${loginHandle}) has been updated. You can now sign in immediately with your new password.`,
-      targetEmail,
-      pastorName
+      heading: 'Password Updated!',
+      message: `Your password for ${pastorName} (${loginHandle}) has been updated. Your one-time code has been burned and you can sign in now.`
     },
     identifier: loginHandle
   });
@@ -406,7 +446,7 @@ router.get('/register-success', (req, res) => {
 });
 
 // POST /register
-router.post('/register', async (req, res) => {
+router.post('/register', registerLimiter, async (req, res) => {
   const {
     full_name,
     first_name,
@@ -643,33 +683,17 @@ router.post('/register', async (req, res) => {
 });
 
 // POST /login
-router.post('/login', async (req, res) => {
+router.post('/login', loginLimiter, async (req, res) => {
   const { username, password, remember_me } = req.body;
   // Strip any leading '@' in case a user types their handle as '@p1000000'
   const cleanUsername = (username || '').trim().replace(/^@+/, '');
   const cleanPass = (password || '').trim();
 
-  // Helper to re-fetch registered pastors for template
-  const getRegisteredPastors = () => {
-    return getUsers()
-      .filter(u => u.status === 'active' || u.approval_status === 'approved' || !u.approval_status)
-      .map(u => ({
-        username: u.username,
-        full_name: u.full_name || 'Pastor',
-        email: u.email || '',
-        phone: u.phone || '',
-        church_name: u.church_name || '',
-        role: u.role || 'student',
-        country_code: resolveUserCountryCode(u) || 'KE'
-      }));
-  };
-
   if (!cleanUsername || !cleanPass) {
     return res.render('login', {
       error: 'Please enter your phone number, email, or username and your password.',
       title: 'Sign In | Pastors LMS',
-      username: cleanUsername,
-      registeredPastors: getRegisteredPastors()
+      username: cleanUsername
     });
   }
 
@@ -861,8 +885,7 @@ router.post('/login', async (req, res) => {
             return res.render('login', {
               error: 'Your account is currently suspended or inactive. Please contact the Academic Registrar on WhatsApp for assistance.',
               title: 'Sign In | Pastors LMS',
-              username: cleanUsername,
-              registeredPastors: getRegisteredPastors()
+              username: cleanUsername
             });
           }
           const resolvedStudentId = profileRow?.student_id || localMatched?.student_id || resolvedUsername;
@@ -973,8 +996,7 @@ router.post('/login', async (req, res) => {
       return res.render('login', {
         error: 'Your account is currently suspended or inactive. Please contact the Academic Registrar on WhatsApp for assistance.',
         title: 'Sign In | Pastors LMS',
-        username: cleanUsername,
-        registeredPastors: getRegisteredPastors()
+        username: cleanUsername
       });
     }
     const initials = (matchedUser.full_name || matchedUser.email || 'Pastor')
@@ -1012,8 +1034,7 @@ router.post('/login', async (req, res) => {
   return res.render('login', {
     error: 'Incorrect details. Please check your phone number, email, or password. If you need help, tap WhatsApp or Call below.',
     title: 'Sign In | Pastors LMS',
-    username: cleanUsername,
-    registeredPastors: getRegisteredPastors()
+    username: cleanUsername
   });
 });
 

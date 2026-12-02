@@ -3,11 +3,12 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { supabaseAdmin } = require('../config/supabase');
+const { getAppSecret } = require('./app-secret');
 
 const TRANSCRIPTS_FILE = path.join(__dirname, '../data/transcript-records.json');
 const TRANSCRIPTS_TMP = path.join(os.tmpdir(), 'pastors-lms-transcript-records.json');
 const USERS_FILE = path.join(__dirname, '../data/users.json');
-const HMAC_SECRET = process.env.SESSION_SECRET || 'pastors-lms-secure-key-nairobi-2026';
+const HMAC_SECRET = getAppSecret();
 
 const DEFAULT_TOKEN_FEE = 'KES 500';
 

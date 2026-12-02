@@ -7,6 +7,8 @@ const os = require('os');
 const path = require('path');
 const { attachUser } = require('./middleware/auth');
 const { feeAccessGuard } = require('./middleware/fees');
+const { securityHeadersMiddleware, sameOriginGuard } = require('./middleware/security');
+const { getAppSecret, isProductionEnv } = require('./utils/app-secret');
 const { cloudSyncMiddleware } = require('./utils/cloud-store');
 const authRoutes = require('./routes/auth');
 const coursesRoutes = require('./routes/courses');
@@ -21,12 +23,17 @@ const registrarRoutes = require('./routes/registrar');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// Hide Express technology header and enforce baseline security headers + CSRF origin guard
+app.disable('x-powered-by');
+app.use(securityHeadersMiddleware);
+app.use(sameOriginGuard);
+
 // View engine setup
 app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));
 
 // Asset version string to prevent stale CSS/JS from old caches
-const ASSET_VERSION = '20261128a';
+const ASSET_VERSION = '20261202a';
 app.use((req, res, next) => {
   res.locals.assetVersion = ASSET_VERSION;
   next();
@@ -48,7 +55,7 @@ app.use(express.json({ limit: '5mb' }));
 // Cloud state sync middleware (hydrates Supabase stores on cold starts & flushes writes before response ends)
 app.use(cloudSyncMiddleware);
 
-const SESSION_SECRET = process.env.SESSION_SECRET || 'pastors-lms-secure-key-nairobi-2026';
+const SESSION_SECRET = getAppSecret();
 const AUTH_COOKIE_NAME = 'pastors_auth';
 const DEFAULT_SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 
@@ -305,9 +312,9 @@ if (require.main === module) {
     console.log(`\n======================================================`);
     console.log(`  ✝ PASTORS LMS — Theological Training Portal`);
     console.log(`  🚀 Server running at: http://localhost:${PORT}`);
-    console.log(`  🔑 Demo student: p1001234 (pass: demo1234)`);
-    console.log(`  🛡️ Demo admin:   a1000001 (pass: admin1234)`);
-    console.log(`  👥 Admin panel:   http://localhost:${PORT}/admin/users`);
+    if (!isProductionEnv()) {
+      console.log(`  🔑 Local dev accounts configured in data/users.json`);
+    }
     console.log(`======================================================\n`);
   });
 }

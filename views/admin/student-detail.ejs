@@ -186,6 +186,33 @@
         </div>
       </form>
     </section>
+
+    <% if (!['admin', 'super_admin'].includes(student.role)) { %>
+      <section class="admin-surface admin-section-spaced" id="studentResetCodeSection">
+        <div class="lecturer-header-row">
+          <div>
+            <h3>Secure Password Reset Code (For Pastors Without Email)</h3>
+            <p class="lecturer-subtitle">Generate a single-use 30-minute reset code and send it privately to the pastor so they can set a new password on <strong>/forgot-password</strong>.</p>
+          </div>
+          <form method="POST" action="/admin/students/<%= detailSlug %>/reset-code" id="generateResetCodeForm">
+            <button type="submit" class="btn btn-secondary" id="btnGenerateResetCode">Generate 1-Time Reset Code</button>
+          </form>
+        </div>
+
+        <% if (typeof issuedResetCode !== 'undefined' && issuedResetCode) { %>
+          <div class="alert alert-success" id="issuedResetCodeBox" role="status">
+            <strong>One-Time Reset Code (valid 30 minutes): <code><%= issuedResetCode %></code></strong>
+            <% if (typeof resetCodeWaUrl !== 'undefined' && resetCodeWaUrl) { %>
+              <div class="broadcast-actions-row">
+                <a href="<%= resetCodeWaUrl %>" target="_blank" rel="noopener noreferrer" class="btn-wa-sm" id="btnSendResetCodeWa">Send Code via WhatsApp</a>
+              </div>
+            <% } %>
+          </div>
+        <% } else if (typeof activeResetCodeMeta !== 'undefined' && activeResetCodeMeta) { %>
+          <p class="lecturer-subtitle">An active reset code issued by <strong><%= activeResetCodeMeta.issued_by %></strong> expires at <%= String(activeResetCodeMeta.expires_at || '').slice(0, 16).replace('T', ' ') %> UTC (<%= activeResetCodeMeta.attempts_remaining %> attempt(s) left).</p>
+        <% } %>
+      </section>
+    <% } %>
   </main>
   <%- include('../partials/footer') %>
 </body>

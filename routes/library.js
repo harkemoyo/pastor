@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { requireAuth, requireTeacher } = require('../middleware/auth');
 const { supabaseAdmin } = require('../config/supabase');
+const { sanitizeRichHtml } = require('../utils/sanitize-html');
 
 const LIBRARY_FILE = path.join(__dirname, '../data/library.json');
 const LIBRARY_TMP_FILE = path.join(os.tmpdir(), 'pastors-lms-library.json');
@@ -415,6 +416,9 @@ router.get('/library/read/:id', requireAuth, async (req, res) => {
     });
   }
   const item = enrichMaterialPlayback(found, courses);
+  if (item.content_html) {
+    item.content_html = sanitizeRichHtml(item.content_html);
+  }
   res.render('library-reader', {
     title: `${item.title} | Pastors Library`,
     item
@@ -538,7 +542,7 @@ router.post('/teacher/library', requireTeacher, async (req, res) => {
     url: finalUrl,
     description,
     duration: duration || (contentHtml ? 'Study Guide • Printable' : ''),
-    content_html: contentHtml || undefined,
+    content_html: contentHtml ? sanitizeRichHtml(contentHtml) : undefined,
     course_id: Number.isFinite(courseId) ? courseId : null,
     added_by: req.session.user.username,
     added_by_name: req.session.user.full_name,
@@ -598,7 +602,7 @@ router.post('/teacher/library/:id/edit', requireTeacher, async (req, res) => {
     url: finalUrl,
     description,
     duration,
-    content_html: contentHtml,
+    content_html: contentHtml ? sanitizeRichHtml(contentHtml) : contentHtml,
     course_id: Number.isFinite(courseId) ? courseId : null
   };
 
