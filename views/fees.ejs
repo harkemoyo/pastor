@@ -109,13 +109,29 @@
       </section>
 
       <section class="admin-surface" id="feeSubmitSection">
-        <h2>Step 2: Enter Your Payment Code</h2>
+        <h2>Step 2: <%= (typeof darajaEnabled !== 'undefined' && darajaEnabled) ? 'Pay via Phone Prompt or Enter M-Pesa Code' : 'Enter Your Payment Code' %></h2>
         <% if (acc.status === 'paid' || acc.status === 'exempt') { %>
           <p class="lecturer-subtitle">Your fees for <strong><%= feeState.termCode %></strong> are already cleared. No further payment is needed.</p>
           <% if (acc.payment_reference) { %>
             <p>Confirmed Receipt Code: <strong><%= acc.payment_reference %></strong></p>
           <% } %>
         <% } else { %>
+          <% if (typeof darajaEnabled !== 'undefined' && darajaEnabled) { %>
+            <form method="POST" action="/fees/stk-push" class="fee-submit-stack" id="feeStkPushForm">
+              <div>
+                <label class="form-label" for="stkPhoneInput">Instant M-Pesa Phone Prompt (Safaricom Number) *</label>
+                <input type="tel" id="stkPhoneInput" name="stk_phone" class="form-input" value="<%= user.phone || '' %>" placeholder="e.g. 0712 345 678" autocomplete="tel" required>
+              </div>
+              <button type="submit" class="btn btn-primary" id="btnSendStkPush">Send M-Pesa PIN Prompt to My Phone (<%= acc.amount_due || set.term_fee_amount %>)</button>
+            </form>
+            <% if (typeof stkRequest !== 'undefined' && stkRequest) { %>
+              <div class="alert alert-success" id="stkPendingStatusBox" role="status">
+                <strong>STK Prompt Sent (<%= stkRequest.phone %>):</strong> Status is <strong><%= stkRequest.status %></strong> &mdash; <%= stkRequest.result_desc %>
+              </div>
+            <% } %>
+            <hr class="fee-divider">
+          <% } %>
+
           <form method="POST" action="/fees/submit" class="fee-submit-stack" id="feePaymentForm">
             <div>
               <label class="form-label" for="feeMethodSelect">Payment Method *</label>

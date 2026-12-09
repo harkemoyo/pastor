@@ -23,6 +23,8 @@ const EXCLUDED_KEYS = new Set(['users', '.sessions']);
 let activeClient = supabaseAdmin || null;
 const cache = new Map(); // store_key -> serialized JSON string
 const pendingWrites = new Set();
+const postHydrateHooks = [];
+const statusAugmenters = [];
 
 let hydratedOnce = false;
 let lastHydratedAt = 0;
@@ -168,6 +170,15 @@ async function hydrateFromCloud({ force = false } = {}) {
       lastHydratedAt = Date.now();
       cloudAvailable = true;
       lastCloudError = null;
+
+      // Run registered relational table hydration hooks so atomic rows override KV snapshots
+      for (const hook of postHydrateHooks) {
+        try {
+          await hook({ force });
+        } catch {
+          // Non-blocking relational hydration fallback
+        }
+      }
       return { ok: true, mode: 'cloud', count: cache.size };
     } catch (err) {
       handleCloudError(err, 'hydrate');
@@ -222,14 +233,55 @@ async function cloudSyncMiddleware(req, res, next) {
   return next();
 }
 
+function getActiveClient() {
+  return activeClient;
+}
+
+function trackPendingWrite(promise) {
+  if (!promise || typeof promise.finally !== 'function') return;
+  pendingWrites.add(promise);
+  promise.finally(() => pendingWrites.delete(promise));
+}
+
+function seedCacheEntry(storeKey, value) {
+  const key = normalizeKey(storeKey);
+  if (!key || EXCLUDED_KEYS.has(key)) return;
+  try {
+    cache.set(key, JSON.stringify(value));
+  } catch {
+    // ignore unserializable
+  }
+}
+
+function registerPostHydrateHook(fn) {
+  if (typeof fn === 'function' && !postHydrateHooks.includes(fn)) {
+    postHydrateHooks.push(fn);
+  }
+}
+
+function registerStatusAugmenter(fn) {
+  if (typeof fn === 'function' && !statusAugmenters.includes(fn)) {
+    statusAugmenters.push(fn);
+  }
+}
+
 function getCloudStatus() {
+  let extra = {};
+  for (const fn of statusAugmenters) {
+    try {
+      extra = { ...extra, ...(fn() || {}) };
+    } catch {
+      // ignore
+    }
+  }
   return {
     configured: Boolean(activeClient),
     available: cloudAvailable === true,
     hydrated: hydratedOnce,
     cachedStoresCount: cache.size,
     lastHydratedAt: lastHydratedAt ? new Date(lastHydratedAt).toISOString() : null,
-    lastError: lastCloudError
+    lastError: lastCloudError,
+    ...extra
   };
 }
 
@@ -257,6 +309,11 @@ module.exports = {
   TABLE_NAME,
   normalizeKey,
   isStoreSynced,
+  getActiveClient,
+  trackPendingWrite,
+  seedCacheEntry,
+  registerPostHydrateHook,
+  registerStatusAugmenter,
   getCachedJson,
   setCachedJson,
   hydrateFromCloud,

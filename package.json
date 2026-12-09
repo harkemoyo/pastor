@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch-path=server.js --watch-path=routes --watch-path=views --watch-path=public --watch-path=middleware --watch-path=config --watch-path=utils server.js",
-    "seed": "node data/seed.js"
+    "seed": "node data/seed.js",
+    "test": "node tests/run-all.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",

@@ -5,6 +5,7 @@ const {
   getActiveTerm,
   getEastAfricaNow
 } = require('./lms-store');
+const { queueRowUpsert, queueRowDelete } = require('./relational-sync');
 
 const VALID_ATTENDANCE_STATUSES = ['present', 'late', 'excused', 'absent'];
 const VALID_PRACTICUM_TYPES = ['sermon_media', 'church_visit', 'elder_endorsement'];
@@ -227,8 +228,10 @@ function saveLiveSession(payload) {
   } else {
     all.push(candidate);
   }
+  const savedSession = idx >= 0 ? all[idx] : candidate;
   writeLocalJson('timetable.json', all);
-  return { success: true, session: idx >= 0 ? all[idx] : candidate };
+  queueRowUpsert('live_sessions', [savedSession], 'id');
+  return { success: true, session: savedSession };
 }
 
 function deleteLiveSession(sessionId) {
@@ -236,6 +239,7 @@ function deleteLiveSession(sessionId) {
   const next = all.filter(s => s.id !== sessionId);
   if (next.length === all.length) return false;
   writeLocalJson('timetable.json', next);
+  queueRowDelete('live_sessions', sessionId, 'id');
   return true;
 }
 
@@ -401,6 +405,7 @@ function recordSessionAttendance({
   }
 
   writeLocalJson('attendance.json', all);
+  queueRowUpsert('attendance_records', savedRecords, 'id');
   return { success: true, savedCount: savedRecords.length, records: savedRecords };
 }
 
@@ -425,6 +430,7 @@ function updateAttendanceRecord(recordId, { status, note, updated_by }) {
     updated_at: new Date().toISOString()
   };
   writeLocalJson('attendance.json', all);
+  queueRowUpsert('attendance_records', [all[idx]], 'id');
   return { success: true, record: all[idx] };
 }
 
@@ -662,6 +668,7 @@ function createPracticumSubmission(payload) {
 
   all.unshift(record);
   writeLocalJson('practicums.json', all);
+  queueRowUpsert('practicum_submissions', [record], 'id');
   return { success: true, practicum: record };
 }
 
@@ -691,6 +698,7 @@ function reviewPracticumSubmission(practicumId, { status, hours_approved, review
     reviewed_at: new Date().toISOString()
   };
   writeLocalJson('practicums.json', all);
+  queueRowUpsert('practicum_submissions', [all[idx]], 'id');
   return { success: true, practicum: all[idx] };
 }
 

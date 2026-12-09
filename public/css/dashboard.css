@@ -2127,6 +2127,12 @@
   margin-top: 12px;
 }
 
+.fee-divider {
+  border: none;
+  border-top: 1px solid #D9C7AA;
+  margin: 18px 0;
+}
+
 .fee-submit-stack .form-input,
 .fee-submit-stack .btn,
 .fee-instructions-card .btn {

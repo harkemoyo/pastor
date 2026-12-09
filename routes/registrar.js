@@ -1,16 +1,33 @@
 const express = require('express');
 const router = express.Router();
-const fs = require('fs');
-const path = require('path');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
+const { createRateLimiter } = require('../middleware/security');
 const { formatWhatsAppDigits, findTeacherByUsername } = require('../utils/instructors');
 const {
-  readLocalJson,
-  writeLocalJson,
   getActiveTerm,
   getEastAfricaNow
 } = require('../utils/lms-store');
 const { getCloudStatus } = require('../utils/cloud-store');
+const {
+  isDarajaConfigured,
+  initiateStkPush,
+  handleDarajaCallback,
+  getStkRequest
+} = require('../utils/mpesa');
+
+const stkPushLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  keyPrefix: 'mpesa-stk',
+  message: 'Too many M-Pesa phone prompt requests. Please wait a few minutes or enter your SMS code manually.'
+});
+const {
+  getLocalUsers,
+  getActiveCourses,
+  getActiveStudents,
+  getAssignableStaff,
+  logStaffActivity
+} = require('../utils/catalog-repo');
 const {
   FEE_STATUSES,
   FEE_STATUS_LABELS,
@@ -30,66 +47,24 @@ const {
   deleteTeachingAssignment
 } = require('../utils/registrar-store');
 
-const COURSES_FILE = path.join(__dirname, '../data/courses.json');
-const USERS_FILE = path.join(__dirname, '../data/users.json');
-
-function readJsonSafe(filePath, fallback) {
-  try {
-    const raw = fs.readFileSync(filePath, 'utf8');
-    return raw && raw.trim() ? JSON.parse(raw) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
 function getCoursesList() {
-  const data = readLocalJson('courses.json', { courses: [] });
-  return Array.isArray(data.courses) ? data.courses.filter(c => c.status !== 'archived' && !c.archived) : [];
+  return getActiveCourses();
 }
 
 function getUsersList() {
-  const rows = readJsonSafe(USERS_FILE, []);
-  return Array.isArray(rows) ? rows : [];
+  return getLocalUsers();
 }
 
 function getStudentsList() {
-  return getUsersList()
-    .filter(u => u && (!u.role || u.role === 'student') && u.status !== 'archived' && u.status !== 'rejected')
-    .sort((a, b) => String(a.full_name || a.username || '').localeCompare(String(b.full_name || b.username || '')));
+  return getActiveStudents();
 }
 
 function getAssignableTeachers() {
-  return getUsersList()
-    .filter(u => u && ['teacher', 'admin', 'super_admin'].includes(u.role) && u.status !== 'archived' && u.status !== 'suspended')
-    .map(u => ({
-      username: u.username,
-      full_name: (u.full_name || [u.first_name, u.last_name].filter(Boolean).join(' ') || u.username).trim(),
-      role: u.role
-    }))
-    .sort((a, b) => {
-      if (a.role === 'teacher' && b.role !== 'teacher') return -1;
-      if (a.role !== 'teacher' && b.role === 'teacher') return 1;
-      return a.full_name.localeCompare(b.full_name);
-    });
+  return getAssignableStaff();
 }
 
 function logRegistrarActivity(actor, action, targetId, targetType = 'registrar') {
-  try {
-    const logs = readLocalJson('activity-log.json', []);
-    const arr = Array.isArray(logs) ? logs : [];
-    arr.unshift({
-      id: Date.now() + Math.random(),
-      admin_username: (actor && actor.username) || 'system',
-      admin_name: (actor && actor.full_name) || (actor && actor.username) || 'Registrar',
-      action,
-      target_type: targetType,
-      target_id: targetId || null,
-      created_at: new Date().toISOString()
-    });
-    writeLocalJson('activity-log.json', arr.slice(0, 500));
-  } catch {
-    // Non-blocking audit log
-  }
+  logStaffActivity({ actor, action, targetId, targetType });
 }
 
 // ============================================================================
@@ -123,16 +98,76 @@ router.get('/fees', requireAuth, (req, res) => {
   );
   const registrarWaUrl = waDigits ? `https://wa.me/${waDigits}?text=${waMsg}` : '';
 
+  const stkCheckoutId = String(req.query.stk_checkout || '').trim();
+  const stkRequest = stkCheckoutId ? getStkRequest(stkCheckoutId) : null;
+  const ownStkRequest = (stkRequest && stkRequest.username === String(username || '').toLowerCase()) ? stkRequest : null;
+
   res.render('fees', {
     title: 'Fees & Payments | Pastors LMS',
     user,
     isStudent,
     feeState,
     registrarWaUrl,
+    darajaEnabled: isDarajaConfigured(),
+    stkRequest: ownStkRequest,
     wasRedirectedLocked: req.query.locked === '1',
     success: req.query.success || null,
     error: req.query.error || null
   });
+});
+
+router.post('/fees/stk-push', requireAuth, stkPushLimiter, async (req, res) => {
+  const user = req.session.user;
+  const proto = String(req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http')).split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000').split(',')[0].trim();
+  const callbackBaseUrl = `${proto}://${host}`;
+
+  try {
+    const result = await initiateStkPush({
+      user,
+      phone: req.body.stk_phone || user.phone || '',
+      callbackBaseUrl
+    });
+
+    if (result.error) {
+      return res.redirect('/fees?error=' + encodeURIComponent(result.error));
+    }
+
+    return res.redirect(
+      `/fees?stk_checkout=${encodeURIComponent(result.request.checkout_request_id)}&success=${encodeURIComponent(
+        'M-Pesa payment prompt sent to your phone! Enter your M-Pesa PIN to complete payment, then click Refresh Status.'
+      )}`
+    );
+  } catch (err) {
+    return res.redirect('/fees?error=' + encodeURIComponent('Unable to reach M-Pesa right now. Please pay via Paybill and enter your SMS confirmation code below.'));
+  }
+});
+
+router.get('/fees/stk-status/:checkoutId', requireAuth, (req, res) => {
+  const user = req.session.user;
+  const uname = String(user.username || user.email || '').toLowerCase();
+  const isStaffAdmin = ['admin', 'super_admin'].includes(user.role);
+  const rec = getStkRequest(String(req.params.checkoutId || '').trim());
+  if (!rec || (!isStaffAdmin && rec.username !== uname)) {
+    return res.status(404).json({ error: 'STK payment request not found.' });
+  }
+  return res.json({
+    checkout_request_id: rec.checkout_request_id,
+    status: rec.status,
+    paid: rec.status === 'completed',
+    receipt_number: rec.receipt_number || null,
+    result_desc: rec.result_desc || ''
+  });
+});
+
+// Safaricom Daraja M-Pesa Webhook Callback (token + pending CheckoutRequestID + amount verified)
+router.post('/api/mpesa/callback', (req, res) => {
+  const token = String(req.query.token || req.headers['x-mpesa-token'] || '').trim();
+  const outcome = handleDarajaCallback(req.body, { token });
+  if (outcome.error) {
+    return res.status(outcome.statusCode || 400).json({ error: outcome.error });
+  }
+  return res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted', paid: Boolean(outcome.paid) });
 });
 
 router.post('/fees/submit', requireAuth, (req, res) => {
@@ -205,6 +240,7 @@ router.get('/admin/fees', requireAdmin, (req, res) => {
     title: 'Fees & Student Access Lock | Pastors LMS Admin',
     user: req.session.user,
     settings,
+    darajaEnabled: isDarajaConfigured(),
     students: filtered,
     counts,
     feeStatuses: FEE_STATUSES,

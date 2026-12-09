@@ -1,8 +1,9 @@
 const express = require('express');
 const router = express.Router();
-const fs = require('fs');
-const path = require('path');
+const crypto = require('crypto');
 const { requireAuth, requireTeacher, requireAdmin } = require('../middleware/auth');
+const { getProviderStatus } = require('../utils/notifications');
+const { runAutomatedReminders } = require('../utils/reminder-scheduler');
 const {
   formatWhatsAppDigits,
   getTeachers,
@@ -10,31 +11,20 @@ const {
   getTeacherAssignments
 } = require('../utils/instructors');
 const {
-  readLocalJson,
-  writeLocalJson,
   getEnrolledCoursesForUser,
   getActiveTerm,
   computeTermWeekInfo,
   getEastAfricaNow
 } = require('../utils/lms-store');
+const {
+  getActiveCourses,
+  getActiveStudents,
+  getCourseRoster,
+  logStaffActivity
+} = require('../utils/catalog-repo');
 
 function logAdminActivity(actorUsername, action, targetId, targetType = 'engagement') {
-  try {
-    const logs = readLocalJson('activity-log.json', []);
-    const arr = Array.isArray(logs) ? logs : [];
-    arr.unshift({
-      id: Date.now() + Math.random(),
-      admin_username: actorUsername || 'system',
-      admin_name: actorUsername || 'Staff',
-      action,
-      target_type: targetType,
-      target_id: targetId || null,
-      created_at: new Date().toISOString()
-    });
-    writeLocalJson('activity-log.json', arr.slice(0, 500));
-  } catch {
-    // Non-blocking activity audit
-  }
+  logStaffActivity({ actor: actorUsername, action, targetId, targetType });
 }
 const {
   VALID_ATTENDANCE_STATUSES,
@@ -61,67 +51,16 @@ const {
   studentInCohortScope
 } = require('../utils/registrar-store');
 
-const COURSES_FILE = path.join(__dirname, '../data/courses.json');
-const USERS_FILE = path.join(__dirname, '../data/users.json');
-const ENROLMENTS_FILE = path.join(__dirname, '../data/enrolments.json');
-
-function readJsonSafe(filePath, fallback) {
-  try {
-    const raw = fs.readFileSync(filePath, 'utf8');
-    return raw && raw.trim() ? JSON.parse(raw) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
 function getCoursesList() {
-  const data = readLocalJson('courses.json', { courses: [] });
-  return Array.isArray(data.courses) ? data.courses.filter(c => c.status !== 'archived' && !c.archived) : [];
+  return getActiveCourses();
 }
 
 function getStudentsList() {
-  const users = readJsonSafe(USERS_FILE, []);
-  return Array.isArray(users)
-    ? users.filter(u => (!u.role || u.role === 'student') && u.status !== 'archived' && u.status !== 'suspended' && u.status !== 'rejected')
-    : [];
+  return getActiveStudents();
 }
 
 function getRosterForCourse(courseId, allStudents) {
-  const enrolments = readLocalJson('enrolments.json', []);
-  const courseEnrolments = Array.isArray(enrolments)
-    ? enrolments.filter(e =>
-        e &&
-        Number(e.course_id) === Number(courseId) &&
-        e.status !== 'removed' &&
-        e.status !== 'dropped' &&
-        e.status !== 'withdrawn'
-      )
-    : [];
-
-  let students = [];
-  if (courseEnrolments.length > 0) {
-    students = courseEnrolments
-      .map(enr => allStudents.find(s =>
-        (s.student_id && enr.student_id && String(s.student_id).toLowerCase() === String(enr.student_id).toLowerCase()) ||
-        (s.username && String(s.username).toLowerCase() === String(enr.student_username || enr.student_id || '').toLowerCase())
-      ))
-      .filter(Boolean);
-  } else {
-    students = allStudents;
-  }
-
-  return students.map(s => {
-    const fullName = (s.full_name || [s.first_name, s.last_name].filter(Boolean).join(' ') || s.username || 'Pastor').trim();
-    const uname = String(s.username || s.student_id || '').toLowerCase();
-    return {
-      username: uname,
-      student_id: s.student_id || uname,
-      full_name: fullName,
-      email: s.email || '',
-      phone: s.phone || '',
-      church_name: s.church_name || ''
-    };
-  });
+  return getCourseRoster(courseId, allStudents);
 }
 
 function renderStudentTimetableView(req, res, activeSection) {
@@ -516,9 +455,55 @@ router.get('/teacher/reminders', requireTeacher, (req, res) => {
     recipients,
     groupBroadcastText,
     reminderLogs,
+    providerStatus: getProviderStatus(),
     success: req.query.success || null,
     error: req.query.error || null
   });
+});
+
+router.post('/teacher/reminders/auto-run', requireTeacher, async (req, res) => {
+  const user = req.session.user;
+  const dryRun = req.body.dry_run === '1' || req.body.dry_run === 'true';
+  try {
+    const summary = await runAutomatedReminders({
+      dryRun,
+      forceDeadline: true,
+      actorName: user.full_name || user.username
+    });
+    logAdminActivity(
+      user.username,
+      'RUN_AUTO_REMINDERS',
+      `matched=${summary.totalMatched}, delivered=${summary.deliveredCount}, queued=${summary.queuedPreviewCount}`
+    );
+    const msg = dryRun
+      ? `Preview: ${summary.totalMatched} pastor reminder(s) eligible today (${summary.todayEat} EAT).`
+      : `Automated check complete: ${summary.deliveredCount} delivered live, ${summary.queuedPreviewCount} logged in outreach history.`;
+    return res.redirect('/teacher/reminders?success=' + encodeURIComponent(msg));
+  } catch (err) {
+    return res.redirect('/teacher/reminders?error=' + encodeURIComponent('Unable to run automated reminder check right now.'));
+  }
+});
+
+// Scheduled Vercel Cron Endpoint (GET /api/cron/reminders) protected by CRON_SECRET
+router.get('/api/cron/reminders', async (req, res) => {
+  const expectedSecret = String(process.env.CRON_SECRET || '').trim();
+  if (!expectedSecret) {
+    return res.status(503).json({ error: 'CRON_SECRET is not configured on this server.' });
+  }
+  const authHeader = String(req.headers.authorization || '').trim();
+  const incomingToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const a = Buffer.from(incomingToken, 'utf8');
+  const b = Buffer.from(expectedSecret, 'utf8');
+  if (!incomingToken || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return res.status(401).json({ error: 'Unauthorized cron token.' });
+  }
+
+  const summary = await runAutomatedReminders({
+    dryRun: req.query.dry_run === '1',
+    forceDeadline: req.query.force === '1',
+    actorName: 'Vercel Daily Cron'
+  });
+  return res.status(200).json({ ok: true, ...summary });
 });
 
 router.post('/teacher/reminders/log', requireTeacher, (req, res) => {

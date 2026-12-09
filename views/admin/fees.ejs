@@ -36,8 +36,15 @@
 
     <!-- Fee Policy & Automatic Access Lock Settings -->
     <section class="admin-surface admin-section-spaced" id="feeSettingsSection">
-      <h2>Term Fee Policy &amp; Automatic Access Lock</h2>
-      <p class="lecturer-subtitle">When Automatic Fee Lock is ON, unpaid students remain signed in and see a kind popup on the Dashboard while courses, lessons, quizzes, library, and timetable stay paused until verified.</p>
+      <div class="lecturer-header-row">
+        <div>
+          <h2>Term Fee Policy &amp; Automatic Access Lock</h2>
+          <p class="lecturer-subtitle">When Automatic Fee Lock is ON, unpaid students remain signed in and see a kind popup on the Dashboard while courses, lessons, quizzes, library, and timetable stay paused until verified.</p>
+        </div>
+        <span class="fee-status-badge <%= (typeof darajaEnabled !== 'undefined' && darajaEnabled) ? 'fee-paid' : 'fee-pending' %>" id="adminDarajaStatusBadge">
+          <%= (typeof darajaEnabled !== 'undefined' && darajaEnabled) ? 'M-Pesa Daraja STK Push: Active' : 'M-Pesa Daraja: Manual Code Mode' %>
+        </span>
+      </div>
 
       <form method="POST" action="/admin/fees/settings" class="extension-form-grid" id="feeSettingsForm">
         <div class="prac-full-span">

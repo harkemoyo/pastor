@@ -300,10 +300,18 @@ app.use((req, res) => {
   });
 });
 
-// Error handling
+// Structured Error Handling (never leaks internal stack traces to users)
 app.use((err, req, res, next) => {
-  console.error('Server error:', err);
-  res.status(500).send('Internal Server Error. Please refresh or try again.');
+  const errorId = crypto.randomBytes(4).toString('hex');
+  console.error(JSON.stringify({
+    level: 'error',
+    errorId,
+    method: req.method,
+    path: req.originalUrl || req.url,
+    message: err && err.message ? err.message : String(err),
+    timestamp: new Date().toISOString()
+  }));
+  res.status(500).send(`Something went wrong (Ref: ${errorId}). Please refresh or try again.`);
 });
 
 // Only start the server if not running in Vercel environment

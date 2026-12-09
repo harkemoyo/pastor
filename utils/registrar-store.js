@@ -15,6 +15,7 @@ const {
   addDaysIso,
   getStudentAcademicProfile
 } = require('./lms-store');
+const { queueRowUpsert, queueRowDelete } = require('./relational-sync');
 
 // ==========================================================================
 // 1. STUDENT FEES & ACCESS LOCK
@@ -110,8 +111,10 @@ function listFeeAccounts() {
 
 function writeFeeAccount(account) {
   const data = readFeesData();
-  data.accounts[account.username] = account;
+  const stamped = { ...account, updated_at: new Date().toISOString() };
+  data.accounts[account.username] = stamped;
   writeLocalJson('fees.json', data);
+  queueRowUpsert('fee_accounts', [stamped], 'username');
 }
 
 function pushHistory(account, entry) {
@@ -155,7 +158,7 @@ function submitFeePayment(username, { student_id, student_name, method, referenc
   return { success: true, account: next };
 }
 
-function setFeeStatus(username, { status, amount_due, admin_note, verified_by, student_id, student_name }) {
+function setFeeStatus(username, { status, amount_due, admin_note, verified_by, student_id, student_name, payment_method, payment_reference }) {
   const key = String(username || '').trim().toLowerCase();
   if (!key) return { error: 'Student not found.' };
   if (!FEE_STATUSES.includes(status)) return { error: 'Choose a valid fee status.' };
@@ -168,6 +171,8 @@ function setFeeStatus(username, { status, amount_due, admin_note, verified_by, s
     student_name: String(student_name || account.student_name || key).trim(),
     status,
     amount_due: String(amount_due || account.amount_due || getFeeSettings().term_fee_amount).trim().slice(0, 40),
+    payment_method: payment_method !== undefined ? String(payment_method).trim() : account.payment_method,
+    payment_reference: payment_reference !== undefined ? String(payment_reference).trim().toUpperCase() : account.payment_reference,
     admin_note: admin_note !== undefined ? String(admin_note || '').trim().slice(0, 240) : account.admin_note,
     verified_at: (status === 'paid' || status === 'exempt') ? nowIso : null,
     verified_by: (status === 'paid' || status === 'exempt') ? String(verified_by || 'Registrar').trim() : null
@@ -270,6 +275,7 @@ function saveCohort(payload) {
   };
   if (idx >= 0) all[idx] = record; else all.push(record);
   writeLocalJson('cohorts.json', all);
+  queueRowUpsert('cohorts', [record], 'id');
   return { success: true, cohort: record };
 }
 
@@ -381,6 +387,7 @@ function saveTeachingAssignment(payload) {
   };
   all.push(record);
   writeLocalJson('teaching-assignments.json', all);
+  queueRowUpsert('teaching_assignments', [record], 'id');
   return { success: true, assignment: record };
 }
 
@@ -389,6 +396,7 @@ function deleteTeachingAssignment(assignmentId) {
   const next = all.filter(a => a.id !== assignmentId);
   if (next.length === all.length) return null;
   writeLocalJson('teaching-assignments.json', next);
+  queueRowDelete('teaching_assignments', assignmentId, 'id');
   return all.find(a => a.id === assignmentId);
 }
 

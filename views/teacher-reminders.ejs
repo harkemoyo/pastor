@@ -34,6 +34,32 @@
       <div class="alert alert-danger" role="alert"><%= error %></div>
     <% } %>
 
+    <!-- Automated Scheduler & Provider Status -->
+    <section class="admin-surface admin-section-spaced" id="autoRemindersCard">
+      <div class="lecturer-header-row">
+        <div>
+          <h2>Automated Daily Reminder Scheduler (8:00 AM EAT)</h2>
+          <p class="lecturer-subtitle">
+            Automatically reminds opted-in pastors about upcoming live seminars (today/tomorrow EAT) and Tuesday/Wednesday weekly deadlines without duplicate sends.
+          </p>
+          <div class="live-summary-pills">
+            <span class="lecturer-scope-tag <%= (typeof providerStatus !== 'undefined' && providerStatus && providerStatus.email) ? 'lecturer-scope-course' : '' %>">
+              Email (Resend): <%= (typeof providerStatus !== 'undefined' && providerStatus && providerStatus.email) ? 'Connected' : 'Log Only' %>
+            </span>
+            <span class="lecturer-scope-tag <%= (typeof providerStatus !== 'undefined' && providerStatus && providerStatus.sms) ? 'lecturer-scope-course' : '' %>">
+              SMS (Africa's Talking): <%= (typeof providerStatus !== 'undefined' && providerStatus && providerStatus.sms) ? 'Connected' : 'Log Only' %>
+            </span>
+            <span class="lecturer-scope-tag <%= (typeof providerStatus !== 'undefined' && providerStatus && providerStatus.whatsapp) ? 'lecturer-scope-course' : '' %>">
+              WhatsApp Cloud API: <%= (typeof providerStatus !== 'undefined' && providerStatus && providerStatus.whatsapp) ? 'Connected' : 'Manual Link Mode' %>
+            </span>
+          </div>
+        </div>
+        <form method="POST" action="/teacher/reminders/auto-run" id="autoRemindersRunForm">
+          <button type="submit" class="btn btn-primary" id="btnRunAutoReminders">Run Automated Check Now</button>
+        </form>
+      </div>
+    </section>
+
     <!-- Template Picker -->
     <section class="admin-surface admin-section-spaced">
       <form method="GET" action="/teacher/reminders" class="extension-form-grid" id="reminderTemplateForm">
