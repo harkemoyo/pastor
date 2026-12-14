@@ -358,6 +358,9 @@ async function saveSubmission(payload) {
     topic_title: payload.topic_title || '',
     submission_type: payload.submission_type || 'assignment',
     content_text: payload.content_text || '',
+    attachment_url: payload.attachment_url || null,
+    attachment_name: payload.attachment_name || null,
+    attachment_mime: payload.attachment_mime || null,
     quiz_answers: payload.quiz_answers || null,
     score: scoreVal,
     max_score: maxScore,
@@ -784,7 +787,11 @@ async function saveCustomLesson(payload) {
       : 'reading',
     content_html: sanitizeRichHtml(payload.content_html || ''),
     scripture_ref: (payload.scripture_ref || '').trim(),
+    audio_url: /^(\/|https?:\/\/)/i.test(String(payload.audio_url || '').trim()) ? String(payload.audio_url).trim() : '',
     quiz_questions: Array.isArray(payload.quiz_questions) ? payload.quiz_questions : [],
+    question_draw_count: (payload.question_draw_count !== undefined && payload.question_draw_count !== '' && Number.isFinite(Number(payload.question_draw_count)))
+      ? Math.max(0, Math.floor(Number(payload.question_draw_count)))
+      : 0,
     max_score: Number(payload.max_score) > 0 ? Number(payload.max_score) : 100,
     pass_score: Number(payload.pass_score) > 0 ? Number(payload.pass_score) : 60,
     max_attempts: Number(payload.max_attempts) > 0 ? Number(payload.max_attempts) : (payload.topic_type === 'exam' ? 1 : 3),
@@ -826,6 +833,22 @@ async function deleteCustomLesson(topicKey) {
   const filtered = all.filter(l => l.topic_key !== topicKey);
   writeLocalJson('custom-lessons.json', filtered);
   return filtered.length < all.length;
+}
+
+async function cloneCourseCustomLessons(sourceCourseId, targetCourseId, moduleIdMap = {}) {
+  const sourceLessons = getCustomLessonsSync(sourceCourseId);
+  const created = [];
+  for (const lesson of sourceLessons) {
+    const nextModId = moduleIdMap[String(lesson.module_id)] || Number(lesson.module_id);
+    const saved = await saveCustomLesson({
+      ...lesson,
+      topic_key: `custom-c${targetCourseId}-m${nextModId}-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+      course_id: Number(targetCourseId),
+      module_id: nextModId
+    });
+    created.push(saved);
+  }
+  return created;
 }
 
 // ==========================================================================
@@ -1822,6 +1845,7 @@ module.exports = {
   getCustomLessonsSync,
   saveCustomLesson,
   deleteCustomLesson,
+  cloneCourseCustomLessons,
   getEnrolledCoursesForUser,
   getEastAfricaNow,
   isCourseEnrolled,

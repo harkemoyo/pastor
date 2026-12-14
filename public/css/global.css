@@ -604,3 +604,17 @@ a:hover {
     scroll-behavior: auto !important;
   }
 }
+
+/* Low-Data Mode (2G/3G Rural Savings) — keeps forms/text sharp, hides heavy decorative imagery */
+body.low-data-mode .bp-topic-banner,
+body.low-data-mode .bp-banner-decor-grid,
+body.low-data-mode .hero-image-panel,
+body.low-data-mode .landing-hero-img,
+body.low-data-mode .course-card-thumb {
+  display: none !important;
+}
+
+body.low-data-mode .bp-toolbar-actions .is-active {
+  background: #192F47;
+  color: #FCFDFD;
+}

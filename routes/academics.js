@@ -17,6 +17,7 @@ const {
   getCourseModulesWithTopics,
   getQuizDefinition
 } = require('../data/course-content');
+const { saveSubmissionAttachment } = require('../utils/submission-upload');
 const {
   readLocalJson,
   computeLetterGrade,
@@ -219,6 +220,11 @@ router.post('/api/courses/:id/submissions', requireAuth, async (req, res) => {
     topic_title,
     submission_type,
     content_text,
+    attachment_name,
+    attachment_data_url,
+    attachment_url,
+    attachment_mime,
+    clear_attachment,
     quiz_answers,
     integrity_pledge
   } = req.body;
@@ -263,10 +269,39 @@ router.post('/api/courses/:id/submissions', requireAuth, async (req, res) => {
   });
 
   if (type === 'assignment' || type === 'journal') {
-    const cleanText = (content_text || '').trim();
-    if (cleanText.length < 10) {
-      return res.status(400).json({ success: false, error: 'Please write at least 10 characters before submitting.' });
+    let cleanText = (content_text || '').trim();
+    const prev = existing[0] || null;
+
+    let finalAttachmentUrl = clear_attachment ? null : (attachment_url || (prev && prev.attachment_url) || null);
+    let finalAttachmentName = clear_attachment ? null : (attachment_name || (prev && prev.attachment_name) || null);
+    let finalAttachmentMime = clear_attachment ? null : (attachment_mime || (prev && prev.attachment_mime) || null);
+
+    if (attachment_name && attachment_data_url) {
+      const savedFile = await saveSubmissionAttachment({
+        fileName: attachment_name,
+        dataUrl: attachment_data_url,
+        username
+      });
+      if (savedFile && savedFile.error) {
+        return res.status(400).json({ success: false, error: savedFile.error });
+      }
+      if (savedFile && savedFile.url) {
+        finalAttachmentUrl = savedFile.url;
+        finalAttachmentName = savedFile.name;
+        finalAttachmentMime = savedFile.mime;
+      }
     }
+
+    if (cleanText.length < 10 && !finalAttachmentUrl) {
+      return res.status(400).json({
+        success: false,
+        error: 'Please write at least 10 characters OR upload a Word/PDF file or photo of your handwritten notes before submitting.'
+      });
+    }
+    if (!cleanText && finalAttachmentUrl) {
+      cleanText = `Submitted uploaded file: ${finalAttachmentName || 'Attachment'}`;
+    }
+
     const pledgeAccepted = integrity_pledge === true || integrity_pledge === 'true' || integrity_pledge === 'on';
     if (!pledgeAccepted) {
       return res.status(400).json({
@@ -275,7 +310,6 @@ router.post('/api/courses/:id/submissions', requireAuth, async (req, res) => {
       });
     }
 
-    const prev = existing[0] || null;
     const serverMaxScore = (topicDef && Number(topicDef.maxScore) > 0) ? Number(topicDef.maxScore) : 100;
     const saved = await saveSubmission({
       id: prev ? prev.id : undefined,
@@ -287,6 +321,9 @@ router.post('/api/courses/:id/submissions', requireAuth, async (req, res) => {
       topic_title: (topicDef && topicDef.title) || topic_title || 'Written Assignment',
       submission_type: type,
       content_text: cleanText,
+      attachment_url: finalAttachmentUrl,
+      attachment_name: finalAttachmentName,
+      attachment_mime: finalAttachmentMime,
       max_score: serverMaxScore,
       integrity_pledged: true,
       attempt_number: prev ? (Number(prev.attempt_number) || 1) + 1 : 1
@@ -295,7 +332,10 @@ router.post('/api/courses/:id/submissions', requireAuth, async (req, res) => {
   }
 
   // Quiz or Graded Exam: strictly graded on the server using authoritative answer keys
-  const quizDef = getQuizDefinition(course, modNum, String(topic_id));
+  const quizDef = getQuizDefinition(course, modNum, String(topic_id), {
+    username,
+    attemptNumber: existing.length + 1
+  });
   if (!quizDef || !Array.isArray(quizDef.questions) || quizDef.questions.length === 0) {
     return res.status(400).json({
       success: false,

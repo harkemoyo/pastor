@@ -1013,6 +1013,34 @@
   }
 }
 
+.submission-attachment-box {
+  margin: 12px 0 16px;
+  padding: 12px 14px;
+  background: #F4F0E7;
+  border: 1px solid #D9C7AA;
+  border-radius: 10px;
+}
+
+.submission-attachment-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.submission-photo-link {
+  display: inline-block;
+  margin-top: 10px;
+}
+
+.submission-photo-preview {
+  max-width: 320px;
+  height: auto;
+  border-radius: 8px;
+  border: 1px solid #D9C7AA;
+}
+
 @media print {
   .top-navbar, .site-footer, .filters-bar, .admin-actions, .pagination, .action-stack, .status-pill-list, .btn {
     display: none !important;

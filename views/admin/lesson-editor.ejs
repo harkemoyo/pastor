@@ -87,6 +87,11 @@
             <label class="form-label" for="lessonDueDate">Due Date (Optional)</label>
             <input type="date" id="lessonDueDate" name="due_date" class="form-input">
           </div>
+
+          <div class="form-group">
+            <label class="form-label" for="lessonAudioUrl">Audio Lesson MP3 URL (Optional — For Listening on 3G)</label>
+            <input type="url" id="lessonAudioUrl" name="audio_url" class="form-input" placeholder="e.g. /uploads/library/sermon.mp3 or https://...">
+          </div>
         </div>
 
         <!-- Grading & Exam Settings (Shown for Assignment, Quiz, Exam) -->
@@ -117,6 +122,10 @@
           <div class="form-group" id="examMinProgressGroup">
             <label class="form-label" for="lessonMinProgress">Min Coursework % to Unlock Exam</label>
             <input type="number" id="lessonMinProgress" name="min_progress_to_unlock" class="form-input" value="70" min="0" max="100">
+          </div>
+          <div class="form-group" id="questionBankDrawGroup">
+            <label class="form-label" for="lessonDrawCount">Question Bank: Questions per Attempt (0 = All)</label>
+            <input type="number" id="lessonDrawCount" name="question_draw_count" class="form-input" value="0" min="0" max="50">
           </div>
         </div>
 

@@ -6,6 +6,7 @@
     const settingsRow = document.getElementById('assessmentSettingsRow');
     const practiceGroup = document.getElementById('practiceQuizToggleGroup');
     const examMinGroup = document.getElementById('examMinProgressGroup');
+    const drawGroup = document.getElementById('questionBankDrawGroup');
     const maxAttemptsInput = document.getElementById('lessonMaxAttempts');
     const quizBox = document.getElementById('quizBuilderBox');
     const questionsContainer = document.getElementById('quizQuestionsContainer');
@@ -22,6 +23,7 @@
       if (settingsRow) settingsRow.hidden = !isGraded;
       if (practiceGroup) practiceGroup.hidden = t !== 'quiz';
       if (examMinGroup) examMinGroup.hidden = t !== 'exam';
+      if (drawGroup) drawGroup.hidden = !isQuiz;
       if (maxAttemptsInput) {
         if (t === 'exam' && maxAttemptsInput.value === '3') maxAttemptsInput.value = '1';
         else if (t === 'quiz' && maxAttemptsInput.value === '1') maxAttemptsInput.value = '3';

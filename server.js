@@ -59,9 +59,9 @@ app.use(express.static(path.join(__dirname, 'public'), {
   }
 }));
 
-// Body parsing middleware
-app.use(express.urlencoded({ extended: true, limit: '5mb' }));
-app.use(express.json({ limit: '5mb' }));
+// Body parsing middleware (8mb supports compressed phone photos & assignment uploads)
+app.use(express.urlencoded({ extended: true, limit: '8mb' }));
+app.use(express.json({ limit: '8mb' }));
 
 // Cloud state sync middleware (hydrates Supabase stores on cold starts & flushes writes before response ends)
 app.use(cloudSyncMiddleware);

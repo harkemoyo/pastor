@@ -24,6 +24,11 @@
       </a>
     </div>
 
+    <% if (typeof success !== 'undefined' && success) { %>
+      <div class="alert alert-success" role="status">
+        <%= success %>
+      </div>
+    <% } %>
     <% if (typeof error !== 'undefined' && error) { %>
       <div class="alert alert-danger" role="alert">
         <%= error %>
@@ -73,6 +78,12 @@
                   </svg>
                   Edit
                 </a>
+                <form action="/admin/courses/<%= course.id %>/clone" method="POST" class="delete-form">
+                  <input type="hidden" name="target_term" value="<%= (typeof activeTerm !== 'undefined' && activeTerm && activeTerm.code) ? activeTerm.code : 'AY2027-T2' %>">
+                  <button type="submit" class="btn btn-sm btn-secondary" id="btnCloneCourse-<%= course.id %>" title="Clone modules and lessons to active/next term">
+                    Clone to Term
+                  </button>
+                </form>
                 <form action="/admin/courses/<%= course.id %>/delete" method="POST" class="delete-form" onsubmit="return confirm('Are you sure you want to delete this course? This action cannot be undone.');">
                   <button type="submit" class="btn btn-sm btn-danger" title="Delete Course">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">

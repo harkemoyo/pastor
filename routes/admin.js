@@ -13,6 +13,7 @@ const {
   getCustomLessonsSync,
   saveCustomLesson,
   deleteCustomLesson,
+  cloneCourseCustomLessons,
   getAcademicConfig,
   getActiveTerm,
   saveTerm,
@@ -1263,6 +1264,9 @@ router.get('/courses', requireAdmin, (req, res) => {
     user: req.session.user,
     courses: result.items,
     pagination: result,
+    activeTerm: getActiveTerm(),
+    success: req.query.success || null,
+    error: req.query.error || null,
     filters: {
       search,
       status: statusFilter,
@@ -1852,7 +1856,9 @@ router.post('/courses/:id/modules/:moduleId/lessons/new', requireTeacher, async 
     topic_type: req.body.topic_type || 'reading',
     content_html: rawContent,
     scripture_ref: req.body.scripture_ref || '',
+    audio_url: req.body.audio_url || '',
     quiz_questions: quizQuestions,
+    question_draw_count: req.body.question_draw_count || 0,
     max_score: req.body.max_score || 100,
     pass_score: req.body.pass_score || 60,
     max_attempts: req.body.max_attempts || (req.body.topic_type === 'exam' ? 1 : 3),
@@ -2022,6 +2028,68 @@ router.post('/courses/:id/edit', requireAdmin, (req, res) => {
     formData: course,
     error: 'Failed to update course. Please try again.'
   });
+});
+
+// POST /admin/courses/:id/clone - 1-Click Term Rollover & Course Cloning
+router.post('/courses/:id/clone', requireAdmin, async (req, res) => {
+  const data = getCoursesData();
+  const source = (data.courses || []).find(item => Number(item.id) === Number(req.params.id));
+  if (!source) {
+    return res.redirect(`/admin/courses?error=${encodeURIComponent('Source course not found.')}`);
+  }
+
+  const activeTerm = getActiveTerm();
+  const targetTerm = String(req.body.target_term || (activeTerm && activeTerm.code) || 'AY2027-T2').trim();
+  const existingCodes = new Set((data.courses || []).map(c => String(c.code || '').toUpperCase()));
+  let candidateCode = String(req.body.new_code || `${source.code}-${targetTerm.split('-').pop() || 'NEW'}`).trim().toUpperCase();
+  let suffix = 2;
+  while (existingCodes.has(candidateCode)) {
+    candidateCode = `${source.code}-${targetTerm.split('-').pop() || 'NEW'}-${suffix}`;
+    suffix += 1;
+  }
+
+  const newId = Math.max(0, ...(data.courses || []).map(c => Number(c.id || 0))) + 1;
+  const moduleIdMap = {};
+  const clonedModules = (source.modules || []).map((mod, idx) => {
+    const newModId = idx + 1;
+    moduleIdMap[String(mod.id)] = newModId;
+    return {
+      ...mod,
+      id: newModId,
+      source_module_id: mod.source_module_id || mod.id,
+      completed_topics: 0,
+      unlock_date: null,
+      due_date: null
+    };
+  });
+
+  const clonedCourse = {
+    ...JSON.parse(JSON.stringify(source)),
+    id: newId,
+    code: candidateCode,
+    title: String(req.body.new_title || source.title).trim(),
+    term: targetTerm,
+    status: 'current',
+    archived: false,
+    template_course_id: source.template_course_id || source.id,
+    cloned_from_id: source.id,
+    created_at: new Date().toISOString(),
+    modules: clonedModules
+  };
+
+  data.courses.push(clonedCourse);
+  saveCoursesData(data);
+  const clonedLessonCount = (await cloneCourseCustomLessons(source.id, newId, moduleIdMap)).length;
+
+  appendActivity({
+    adminUsername: req.session.user.username,
+    adminName: req.session.user.full_name,
+    action: `Cloned course ${source.code} -> ${clonedCourse.code} (${targetTerm}, ${clonedModules.length} units, ${clonedLessonCount} custom lessons)`,
+    targetType: 'course',
+    targetId: newId
+  });
+
+  res.redirect(`/admin/courses?success=${encodeURIComponent(`Cloned "${source.code}" into ${clonedCourse.code} (${targetTerm}) with ${clonedModules.length} module(s).`)}`);
 });
 
 router.post('/courses/:id/archive', requireAdmin, (req, res) => {

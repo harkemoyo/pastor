@@ -83,6 +83,22 @@
               </div>
             <% } %>
 
+            <% if (sub.attachment_url) { %>
+              <div class="submission-attachment-box" id="subAttachment-<%= sub.id %>">
+                <div class="submission-attachment-head">
+                  <strong>Uploaded Work:</strong>
+                  <a href="<%= sub.attachment_url %>" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm">
+                    Open <%= sub.attachment_name || 'Attachment' %> &nearr;
+                  </a>
+                </div>
+                <% if (/^image\/|\.webp$|\.jpe?g$|\.png$/i.test((sub.attachment_mime || '') + ' ' + (sub.attachment_url || ''))) { %>
+                  <a href="<%= sub.attachment_url %>" target="_blank" rel="noopener noreferrer" class="submission-photo-link">
+                    <img src="<%= sub.attachment_url %>" alt="Uploaded assignment photo from <%= sub.student_name %>" class="submission-photo-preview" loading="lazy" width="320" height="240">
+                  </a>
+                <% } %>
+              </div>
+            <% } %>
+
             <% if (sub.integrity_flagged && sub.integrity_flag_reason) { %>
               <div class="alert alert-danger">
                 <strong>Integrity Note (<%= sub.integrity_flagged_by || 'Instructor' %>):</strong> <%= sub.integrity_flag_reason %>

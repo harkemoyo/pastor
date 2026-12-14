@@ -9,6 +9,7 @@ const APP_SHELL_URLS = [
   '/css/course.css',
   '/css/footer.css',
   '/js/app.js',
+  '/js/scripture-popovers.js',
   '/js/course-brightspace.js',
   '/images/IDA-Logo-White.webp',
   '/images/IDA-Logo-Complete.webp',

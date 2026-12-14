@@ -600,6 +600,7 @@ const courseContent = {
 
 const { getCustomLessonsSync } = require('../utils/lms-store');
 const { sanitizeRichHtml } = require('../utils/sanitize-html');
+const { selectQuizQuestions, buildQuizAttemptSeed } = require('../utils/quiz-bank');
 
 function escapeHtml(str) {
   return String(str || '')
@@ -651,13 +652,13 @@ const INTEGRITY_PLEDGE_HTML = `
     <span><strong>Academic Honesty Pledge:</strong> I affirm before the Lord that this reflection is my own original pastoral work and not copied from another student or source without citation.</span>
   </label>`;
 
-function buildCustomLessonHtml(lesson) {
+function buildCustomLessonHtml(lesson, attemptOpts = {}) {
   const safeTitle = escapeHtml(lesson.title);
   const safeScripture = escapeHtml(lesson.scripture_ref);
   const bodyHtml = sanitizeRichHtml(lesson.content_html || '');
 
   let html = '';
-  if (lesson.due_date || lesson.max_score || lesson.is_practice || lesson.min_progress_to_unlock) {
+  if (lesson.due_date || lesson.max_score || lesson.is_practice || lesson.min_progress_to_unlock || lesson.question_draw_count) {
     html += `<div class="assignment-header-meta">`;
     if (lesson.due_date) html += `<span class="due-badge">📅 Due: ${escapeHtml(lesson.due_date)}</span>`;
     if (lesson.topic_type === 'quiz' && lesson.is_practice) {
@@ -673,6 +674,11 @@ function buildCustomLessonHtml(lesson) {
     }
     if ((lesson.topic_type === 'quiz' && !lesson.is_practice || lesson.topic_type === 'exam') && lesson.max_attempts) {
       html += `<span class="points-badge">Max Attempts: ${Number(lesson.max_attempts)}</span>`;
+    }
+    const rawPoolCount = Array.isArray(lesson.quiz_questions) ? lesson.quiz_questions.length : 0;
+    const drawN = Number(lesson.question_draw_count) || 0;
+    if ((lesson.topic_type === 'quiz' || lesson.topic_type === 'exam') && drawN > 0 && drawN < rawPoolCount) {
+      html += `<span class="points-badge">🎲 Question Bank: ${drawN} of ${rawPoolCount}</span>`;
     }
     html += `</div>`;
   }
@@ -701,7 +707,17 @@ function buildCustomLessonHtml(lesson) {
         <div id="assignmentGradeBox" class="assignment-grade-box" hidden></div>
       </div>`;
   } else if (lesson.topic_type === 'quiz' || lesson.topic_type === 'exam') {
-    const questions = Array.isArray(lesson.quiz_questions) ? lesson.quiz_questions : [];
+    const rawQuestions = Array.isArray(lesson.quiz_questions) ? lesson.quiz_questions : [];
+    const drawCount = Number(lesson.question_draw_count) || 0;
+    const questions = (drawCount > 0 && drawCount < rawQuestions.length)
+      ? selectQuizQuestions(rawQuestions, drawCount, buildQuizAttemptSeed({
+          username: attemptOpts.username || 'guest',
+          courseId: attemptOpts.courseId || lesson.course_id,
+          moduleId: lesson.module_id,
+          topicId: lesson.topic_key,
+          attemptNumber: attemptOpts.attemptNumber || 1
+        }))
+      : rawQuestions;
     const timerAttr = lesson.time_limit_minutes ? `data-time-limit="${Number(lesson.time_limit_minutes)}"` : '';
     const isPractice = Boolean(lesson.topic_type === 'quiz' && lesson.is_practice);
     const maxAttemptsAttr = isPractice ? '' : `data-max-attempts="${Number(lesson.max_attempts) || (lesson.topic_type === 'exam' ? 1 : 3)}"`;
@@ -756,12 +772,15 @@ function buildCustomLessonHtml(lesson) {
  */
 function getCourseModulesWithTopics(course, options = {}) {
   const includeAnswerKeys = Boolean(options.includeAnswerKeys);
+  const username = options.username || 'guest';
+  const attemptCountsByTopic = options.attemptCountsByTopic || {};
   const courseId = course.id;
-  const customCourse = courseContent[courseId] || {};
+  const templateId = course.template_course_id || course.id;
+  const customCourse = courseContent[courseId] || courseContent[templateId] || {};
   const todayIso = getEastAfricaDateIso();
 
-  return (course.modules || []).map(mod => {
-    const modCustom = customCourse[mod.id];
+  return (course.modules || []).map((mod, modIdx) => {
+    const modCustom = customCourse[mod.id] || (mod.source_module_id ? customCourse[mod.source_module_id] : null) || customCourse[modIdx + 1];
     const authoredLessons = getCustomLessonsSync(courseId, mod.id);
     const modDueIso = (mod.due_date && /^\d{4}-\d{2}-\d{2}$/.test(String(mod.due_date).trim()))
       ? String(mod.due_date).trim()
@@ -919,26 +938,47 @@ function getCourseModulesWithTopics(course, options = {}) {
 
     // Append any browser-authored lessons/quizzes/exams for this module
     if (authoredLessons.length > 0) {
-      const mappedCustom = authoredLessons.map(lesson => ({
-        id: lesson.topic_key,
-        type: lesson.topic_type === 'reading' ? 'doc' : lesson.topic_type,
-        title: lesson.title,
-        subtitle: lesson.due_date ? `Due: ${lesson.due_date}` : (lesson.topic_type === 'exam' ? 'Graded Exam' : 'Lesson'),
-        dueDate: lesson.due_date || '',
-        dueDateIso: (lesson.due_date && /^\d{4}-\d{2}-\d{2}$/.test(String(lesson.due_date).trim()))
-          ? String(lesson.due_date).trim()
-          : modDueIso,
-        bannerTitle: lesson.banner_title || lesson.title,
-        maxScore: lesson.max_score || 100,
-        passScore: lesson.pass_score || 60,
-        maxAttempts: lesson.max_attempts || (lesson.topic_type === 'exam' ? 1 : 3),
-        timeLimitMinutes: lesson.time_limit_minutes || null,
-        isPractice: Boolean(lesson.topic_type === 'quiz' && lesson.is_practice),
-        minProgressToUnlock: Number(lesson.min_progress_to_unlock) >= 0 ? Number(lesson.min_progress_to_unlock) : (lesson.topic_type === 'exam' ? 70 : 0),
-        isCustom: true,
-        quizQuestions: Array.isArray(lesson.quiz_questions) ? lesson.quiz_questions : [],
-        contentHtml: buildCustomLessonHtml(lesson)
-      }));
+      const mappedCustom = authoredLessons.map(lesson => {
+        const priorAttempts = Number(attemptCountsByTopic[String(lesson.topic_key)]) || 0;
+        const attemptNumber = (options.attemptNumber && Number(options.attemptNumber) > 0)
+          ? Number(options.attemptNumber)
+          : (priorAttempts + 1);
+        const drawCount = Number(lesson.question_draw_count) || 0;
+        const rawPool = Array.isArray(lesson.quiz_questions) ? lesson.quiz_questions : [];
+        const activeQuestions = (drawCount > 0 && drawCount < rawPool.length)
+          ? selectQuizQuestions(rawPool, drawCount, buildQuizAttemptSeed({
+              username,
+              courseId,
+              moduleId: mod.id,
+              topicId: lesson.topic_key,
+              attemptNumber
+            }))
+          : rawPool;
+
+        return {
+          id: lesson.topic_key,
+          type: lesson.topic_type === 'reading' ? 'doc' : lesson.topic_type,
+          title: lesson.title,
+          subtitle: lesson.due_date ? `Due: ${lesson.due_date}` : (lesson.topic_type === 'exam' ? 'Graded Exam' : 'Lesson'),
+          dueDate: lesson.due_date || '',
+          dueDateIso: (lesson.due_date && /^\d{4}-\d{2}-\d{2}$/.test(String(lesson.due_date).trim()))
+            ? String(lesson.due_date).trim()
+            : modDueIso,
+          bannerTitle: lesson.banner_title || lesson.title,
+          audioUrl: lesson.audio_url || '',
+          maxScore: lesson.max_score || 100,
+          passScore: lesson.pass_score || 60,
+          maxAttempts: lesson.max_attempts || (lesson.topic_type === 'exam' ? 1 : 3),
+          timeLimitMinutes: lesson.time_limit_minutes || null,
+          isPractice: Boolean(lesson.topic_type === 'quiz' && lesson.is_practice),
+          minProgressToUnlock: Number(lesson.min_progress_to_unlock) >= 0 ? Number(lesson.min_progress_to_unlock) : (lesson.topic_type === 'exam' ? 70 : 0),
+          questionDrawCount: drawCount,
+          questionPoolTotal: rawPool.length,
+          isCustom: true,
+          quizQuestions: activeQuestions,
+          contentHtml: buildCustomLessonHtml(lesson, { username, courseId, attemptNumber })
+        };
+      });
       topics = topics.concat(mappedCustom);
     }
 
@@ -979,9 +1019,15 @@ function getCourseModulesWithTopics(course, options = {}) {
 /**
  * Authoritative server-side quiz/exam answer key lookup.
  */
-function getQuizDefinition(course, moduleId, topicId) {
+function getQuizDefinition(course, moduleId, topicId, options = {}) {
   if (!course) return null;
-  const mods = getCourseModulesWithTopics(course, { includeAnswerKeys: true });
+  const username = options.username || 'guest';
+  const attemptNumber = Number(options.attemptNumber) || 1;
+  const mods = getCourseModulesWithTopics(course, {
+    includeAnswerKeys: true,
+    username,
+    attemptNumber
+  });
   const mod = mods.find(m => Number(m.id) === Number(moduleId));
   if (!mod) return null;
   const topic = (mod.topics || []).find(t => String(t.id) === String(topicId));
@@ -992,7 +1038,17 @@ function getQuizDefinition(course, moduleId, topicId) {
     const lessons = getCustomLessonsSync(course.id, mod.id);
     const lesson = lessons.find(l => String(l.topic_key) === String(topicId));
     if (lesson && Array.isArray(lesson.quiz_questions)) {
-      questions = lesson.quiz_questions.map((q, idx) => ({
+      const drawCount = Number(lesson.question_draw_count) || 0;
+      const drawn = (drawCount > 0 && drawCount < lesson.quiz_questions.length)
+        ? selectQuizQuestions(lesson.quiz_questions, drawCount, buildQuizAttemptSeed({
+            username,
+            courseId: course.id,
+            moduleId: mod.id,
+            topicId,
+            attemptNumber
+          }))
+        : lesson.quiz_questions;
+      questions = drawn.map((q, idx) => ({
         qNum: idx + 1,
         correct: String(q.correct || 'a').toLowerCase()
       }));

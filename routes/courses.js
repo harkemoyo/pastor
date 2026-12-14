@@ -246,8 +246,8 @@ function saveStudentProgress(req, res, userProg) {
 }
 
 // Calculate per-student course & module progress stats (starts at 0% for every new student)
-function enrichCourseStats(course, userProg = {}) {
-  const modulesWithTopics = getCourseModulesWithTopics(course);
+function enrichCourseStats(course, userProg = {}, topicOptions = {}) {
+  const modulesWithTopics = getCourseModulesWithTopics(course, topicOptions);
   let totalTopics = 0;
   let completedTopics = 0;
 
@@ -570,20 +570,37 @@ router.get('/courses/:id', requireAuth, async (req, res) => {
     return res.redirect('/courses');
   }
 
-  const course = enrichCourseStats(rawCourse, userProg);
   const isStaff = ['admin', 'super_admin', 'teacher'].includes(req.session.user.role);
   const username = req.session.user.username || req.session.user.email;
   const userRole = req.session.user.role || 'student';
-  const studentCohortId = !isStaff ? getStudentCohortId(username) : null;
-  const cohortTeacherUname = studentCohortId ? resolveCohortTeacherUsername(courseId, studentCohortId) : null;
-  const cohortInstructorObj = cohortTeacherUname ? findTeacherByUsername(cohortTeacherUname) : null;
-  course.courseInstructor = cohortInstructorObj || findTeacherByUsername(rawCourse.instructor_username);
 
   const academicConfig = getAcademicConfig();
   const orientationStatus = getOrientationStatus(username);
   if (!isStaff && academicConfig.settings && academicConfig.settings.require_orientation && !orientationStatus.completed) {
     return res.redirect('/orientation?required=1');
   }
+
+  const [liveAnnouncements, courseDiscussions, allUserSubs] = await Promise.all([
+    getAnnouncements(courseId),
+    getDiscussions(courseId),
+    getSubmissions({ student_username: username })
+  ]);
+  const mySubs = allUserSubs.filter(s => Number(s.course_id) === courseId);
+  const attemptCountsByTopic = {};
+  mySubs.forEach(s => {
+    const tid = String(s.topic_id || '');
+    if (tid) attemptCountsByTopic[tid] = (attemptCountsByTopic[tid] || 0) + 1;
+  });
+
+  const course = enrichCourseStats(rawCourse, userProg, {
+    includeAnswerKeys: false,
+    username,
+    attemptCountsByTopic
+  });
+  const studentCohortId = !isStaff ? getStudentCohortId(username) : null;
+  const cohortTeacherUname = studentCohortId ? resolveCohortTeacherUsername(courseId, studentCohortId) : null;
+  const cohortInstructorObj = cohortTeacherUname ? findTeacherByUsername(cohortTeacherUname) : null;
+  course.courseInstructor = cohortInstructorObj || findTeacherByUsername(rawCourse.instructor_username);
 
   const activeTerm = getActiveTerm();
   const termWeekInfo = computeTermWeekInfo(activeTerm);
@@ -638,12 +655,6 @@ router.get('/courses/:id', requireAuth, async (req, res) => {
   course.studentUsername = req.session?.user?.username || '';
   course.userRole = req.session?.user?.role || 'student';
 
-  const [liveAnnouncements, courseDiscussions, allUserSubs] = await Promise.all([
-    getAnnouncements(courseId),
-    getDiscussions(courseId),
-    getSubmissions({ student_username: username })
-  ]);
-  const mySubs = allUserSubs.filter(s => Number(s.course_id) === courseId);
   const myDiscussions = courseDiscussions.filter(
     d => String(d.author_username || '').toLowerCase() === String(username).toLowerCase()
   );
@@ -931,6 +942,44 @@ router.post('/courses/:id/modules/:moduleId/toggle', requireAuth, async (req, re
     coursePercent: updatedCourse.percent,
     courseCompletedTopics: updatedCourse.completedTopics,
     courseTotalTopics: updatedCourse.totalTopics
+  });
+});
+
+// GET /api/courses/:id/offline-pack - Sanitized full course study pack for rural offline study
+router.get('/api/courses/:id/offline-pack', requireAuth, (req, res) => {
+  const courseId = parseInt(req.params.id, 10);
+  const data = getLMSData();
+  const rawCourse = (data.courses || []).find(c => Number(c.id) === courseId);
+  if (!rawCourse) {
+    return res.status(404).json({ success: false, error: 'Course not found.' });
+  }
+  const { courses: allowedCourses, isFilteredByEnrolment } = getEnrolledCoursesForUser(data.courses || [], req.session.user);
+  if (isFilteredByEnrolment && !allowedCourses.some(c => Number(c.id) === courseId)) {
+    return res.status(403).json({ success: false, error: 'You are not enrolled in this course.' });
+  }
+  const userProg = getStudentProgress(req);
+  const enriched = enrichCourseStats(rawCourse, userProg, { includeAnswerKeys: false });
+  res.json({
+    success: true,
+    savedAt: new Date().toISOString(),
+    course: {
+      id: enriched.id,
+      code: enriched.code,
+      title: enriched.title,
+      term: enriched.term || '',
+      modules: (enriched.modulesWithTopics || []).map(m => ({
+        id: m.id,
+        title: m.title,
+        due_date: m.due_date || null,
+        topics: (m.topics || []).map(t => ({
+          id: t.id,
+          type: t.type,
+          title: t.title,
+          audioUrl: t.audioUrl || '',
+          contentHtml: t.contentHtml || ''
+        }))
+      }))
+    }
   });
 });
 

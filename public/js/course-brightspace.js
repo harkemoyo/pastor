@@ -30,6 +30,8 @@ document.addEventListener('DOMContentLoaded', () => {
   initDiscussionForum();
   initExtensionRequestModal();
   initOfflineCourseSave();
+  initAudioLessonControls();
+  initCourseLowDataToggle();
   initHomeModuleCards();
   initCourseWorkToDoLinks();
   applyUrlDeepLink();
@@ -499,9 +501,15 @@ function loadTopic(moduleId, topicId, topicElement) {
   if (bodyContainer) {
     bodyContainer.innerHTML = targetTopic.contentHtml;
     renderTopicDeadlineBanner(bodyContainer, targetTopic);
+    if (typeof window.enhanceScriptureReferences === 'function') {
+      window.enhanceScriptureReferences(bodyContainer);
+    }
     // Re-attach listeners for interactive quizzes and submission forms
     initBrightspaceInteractiveForms(targetTopic);
   }
+
+  // 5a. Update Audio Lesson / Read-Aloud Player
+  updateLessonAudioBar(targetTopic);
 
   // 5b. Update Assigned Module / Course Instructor Card (WhatsApp & Email)
   updateModuleInstructorCard(course, targetMod);
@@ -591,11 +599,23 @@ function initBrightspaceToolbar() {
   if (btnPrev) btnPrev.addEventListener('click', () => navigateTopic(-1));
   if (btnNext) btnNext.addEventListener('click', () => navigateTopic(1));
 
-  // Download printable study notes
+  // Download printable/offline study notes (.txt)
   if (btnDownload) {
     btnDownload.addEventListener('click', () => {
-      const bannerTitle = document.getElementById('bannerBadgeTitle')?.textContent || 'Lesson';
-      alert(`Downloading Pastoral Study Guide & Scriptures for: "${bannerTitle}" (Offline PDF format)`);
+      const course = window.PASTORS_LMS_COURSE || {};
+      const bannerTitle = document.getElementById('bannerBadgeTitle')?.textContent?.trim() || currentTopicTitle || 'Lesson';
+      const bodyEl = document.getElementById('topicBodyContent');
+      const plainText = (bodyEl ? bodyEl.innerText : '').replace(/\n{3,}/g, '\n\n').trim();
+      const header = `INTENTIONAL DISCIPLESHIP AFRICA — PASTORS LMS\nCourse: ${course.code || ''} ${course.title || ''}\nLesson: ${bannerTitle}\n${'='.repeat(54)}\n\n`;
+      const blob = new Blob([header + plainText + '\n'], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${String(course.code || 'course').toLowerCase()}-${bannerTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48)}.txt`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
   }
 
@@ -894,10 +914,84 @@ function initBrightspaceInteractiveForms(targetTopic = null) {
       }
     }
 
+    // Mount file / handwritten-photo upload controls cleanly inside every assignment/journal box
+    let pendingAttachment = null;
+    let clearAttachmentFlag = false;
+    if (wrap && !wrap.querySelector('#assignmentAttachmentBox')) {
+      const uploadBox = document.createElement('div');
+      uploadBox.id = 'assignmentAttachmentBox';
+      uploadBox.className = 'assignment-upload-box';
+      uploadBox.innerHTML = `
+        <label class="form-label" for="assignmentFileInput">📎 Optional: Upload Word/PDF Essay or Photo of Handwritten Sermon Notes (Max 5 MB)</label>
+        <div class="assignment-upload-controls">
+          <input type="file" id="assignmentFileInput" class="assignment-file-input" accept=".jpg,.jpeg,.png,.webp,.pdf,.doc,.docx,.txt" capture="environment">
+          <button type="button" class="btn btn-outline btn-sm" id="btnClearAssignmentFile" hidden>Remove File</button>
+        </div>
+        <div id="assignmentFilePreview" class="assignment-file-preview" hidden></div>
+      `;
+      const actionsRow = wrap.querySelector('.assignment-actions-row');
+      if (actionsRow) wrap.insertBefore(uploadBox, actionsRow);
+      else wrap.appendChild(uploadBox);
+    }
+
+    const fileInput = document.getElementById('assignmentFileInput');
+    const previewEl = document.getElementById('assignmentFilePreview');
+    const clearFileBtn = document.getElementById('btnClearAssignmentFile');
+
+    const renderAttachmentPreview = (name, urlOrData) => {
+      if (!previewEl) return;
+      if (!name && !urlOrData) {
+        previewEl.hidden = true;
+        previewEl.innerHTML = '';
+        if (clearFileBtn) clearFileBtn.hidden = true;
+        return;
+      }
+      previewEl.hidden = false;
+      if (clearFileBtn) clearFileBtn.hidden = false;
+      const isImg = /^data:image\/|\.webp$|\.jpe?g$|\.png$/i.test(String(urlOrData || '') + ' ' + String(name || ''));
+      previewEl.innerHTML = isImg && urlOrData
+        ? `<img src="${escapeUiText(urlOrData)}" alt="Preview of uploaded handwritten notes" class="assignment-upload-thumb"> <span>${escapeUiText(name || 'Uploaded Photo')}</span>`
+        : `<span class="assignment-file-chip">📄 ${escapeUiText(name || 'Attached Document')}</span>`;
+    };
+
+    if (existingSub && existingSub.attachment_url) {
+      renderAttachmentPreview(existingSub.attachment_name || 'Submitted File', existingSub.attachment_url);
+    }
+
+    if (fileInput) {
+      fileInput.addEventListener('change', () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        if (file.size > 5 * 1024 * 1024) {
+          alert('Please choose a file or photo under 5 MB.');
+          fileInput.value = '';
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          pendingAttachment = { name: file.name, dataUrl: String(reader.result || '') };
+          clearAttachmentFlag = false;
+          renderAttachmentPreview(file.name, pendingAttachment.dataUrl);
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    if (clearFileBtn) {
+      clearFileBtn.addEventListener('click', () => {
+        pendingAttachment = null;
+        clearAttachmentFlag = true;
+        if (fileInput) fileInput.value = '';
+        renderAttachmentPreview(null, null);
+      });
+    }
+
     submitAssignmentBtn.addEventListener('click', async () => {
       if (isDeadlineLocked) return;
-      if (!textarea || textarea.value.trim().length < 10) {
-        alert('Please write your pastoral reflection (at least 10 characters) before submitting.');
+      const typedText = textarea ? textarea.value.trim() : '';
+      const hasAttachment = Boolean(pendingAttachment || (existingSub && existingSub.attachment_url && !clearAttachmentFlag));
+      if (typedText.length < 10 && !hasAttachment) {
+        alert('Please write your pastoral reflection (at least 10 characters) or upload a Word/PDF file or photo of your handwritten notes.');
         if (textarea) textarea.focus();
         return;
       }
@@ -920,13 +1014,22 @@ function initBrightspaceInteractiveForms(targetTopic = null) {
             topic_id: currentTopicId,
             topic_title: currentTopicTitle,
             submission_type: subType,
-            content_text: textarea.value.trim(),
+            content_text: typedText,
+            attachment_name: pendingAttachment ? pendingAttachment.name : undefined,
+            attachment_data_url: pendingAttachment ? pendingAttachment.dataUrl : undefined,
+            clear_attachment: clearAttachmentFlag,
             integrity_pledge: pledgeCheck ? pledgeCheck.checked : true
           })
         });
         const data = await res.json();
         if (!res.ok || !data.success) {
           throw new Error(data.error || 'Could not save submission.');
+        }
+
+        pendingAttachment = null;
+        clearAttachmentFlag = false;
+        if (data.submission && data.submission.attachment_url) {
+          renderAttachmentPreview(data.submission.attachment_name, data.submission.attachment_url);
         }
 
         if (successMsg) {
@@ -1370,8 +1473,9 @@ function initOfflineCourseSave() {
     btn.disabled = true;
     btn.textContent = 'Saving for offline reading...';
     try {
+      const courseObj = window.PASTORS_LMS_COURSE || {};
       const cache = await caches.open('pastors-lms-lessons-v2');
-      await cache.addAll([
+      const urlsToCache = [
         courseUrl,
         '/courses',
         '/css/global.css',
@@ -1379,8 +1483,22 @@ function initOfflineCourseSave() {
         '/css/dashboard.css',
         '/css/footer.css',
         '/js/course-brightspace.js',
+        '/js/scripture-popovers.js',
         '/js/app.js'
-      ]);
+      ];
+      if (courseObj.id) {
+        urlsToCache.push(`/api/courses/${courseObj.id}/offline-pack`);
+        try {
+          const packRes = await fetch(`/api/courses/${courseObj.id}/offline-pack`);
+          if (packRes.ok) {
+            const packJson = await packRes.json();
+            localStorage.setItem(`pastors_offline_course_${courseObj.id}`, JSON.stringify(packJson));
+          }
+        } catch {
+          // ignore localStorage overflow
+        }
+      }
+      await cache.addAll(urlsToCache);
       btn.textContent = '✓ Saved for Offline Reading';
       if (statusEl) {
         statusEl.hidden = false;
@@ -1725,6 +1843,124 @@ function initExtensionRequestModal() {
       } finally {
         if (submitBtn) submitBtn.disabled = false;
       }
+    });
+  }
+}
+
+/**
+ * Audio-First Lesson Player (MP3 + 0.75x-1.5x speed + Browser Read-Aloud fallback)
+ */
+let currentPlaybackSpeed = 1;
+
+function updateLessonAudioBar(topic) {
+  const player = document.getElementById('lessonAudioPlayer');
+  const dlLink = document.getElementById('btnDownloadAudioMp3');
+  const speakBtn = document.getElementById('btnSpeakLesson');
+  const stopBtn = document.getElementById('btnStopSpeakLesson');
+  const titleEl = document.getElementById('bpAudioTitle');
+  const subEl = document.getElementById('bpAudioSubtitle');
+
+  if (window.speechSynthesis) {
+    window.speechSynthesis.cancel();
+  }
+  if (stopBtn) stopBtn.hidden = true;
+  if (speakBtn) speakBtn.hidden = false;
+
+  const audioUrl = topic && topic.audioUrl ? String(topic.audioUrl).trim() : '';
+  if (player) {
+    if (audioUrl) {
+      player.src = audioUrl;
+      player.hidden = false;
+      player.playbackRate = currentPlaybackSpeed;
+      if (dlLink) {
+        dlLink.href = audioUrl;
+        dlLink.hidden = false;
+      }
+      if (speakBtn) speakBtn.hidden = true;
+      if (titleEl) titleEl.textContent = 'Audio Lesson Recording';
+      if (subEl) subEl.textContent = 'Stream or download MP3 at 0.75x–1.5x speed';
+    } else {
+      player.pause();
+      player.removeAttribute('src');
+      player.hidden = true;
+      if (dlLink) dlLink.hidden = true;
+      if (speakBtn) speakBtn.hidden = !('speechSynthesis' in window);
+      if (titleEl) titleEl.textContent = 'Listen to This Lesson';
+      if (subEl) subEl.textContent = 'Built-in voice reader for hands-free pastoral study';
+    }
+  }
+}
+
+function initAudioLessonControls() {
+  const player = document.getElementById('lessonAudioPlayer');
+  const speakBtn = document.getElementById('btnSpeakLesson');
+  const stopBtn = document.getElementById('btnStopSpeakLesson');
+  const speedBtns = document.querySelectorAll('.bp-speed-btn');
+
+  speedBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const spd = Number(btn.getAttribute('data-speed')) || 1;
+      currentPlaybackSpeed = spd;
+      speedBtns.forEach(b => b.classList.toggle('active', b === btn));
+      if (player && !player.hidden) {
+        player.playbackRate = spd;
+      }
+    });
+  });
+
+  if (speakBtn) {
+    if (!('speechSynthesis' in window)) {
+      speakBtn.hidden = true;
+    } else {
+      speakBtn.addEventListener('click', () => {
+        const bodyEl = document.getElementById('topicBodyContent');
+        const text = (bodyEl ? bodyEl.innerText : '').trim();
+        if (!text) return;
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(text.slice(0, 6000));
+        utter.rate = currentPlaybackSpeed;
+        utter.onend = () => {
+          if (stopBtn) stopBtn.hidden = true;
+          speakBtn.hidden = false;
+        };
+        window.speechSynthesis.speak(utter);
+        speakBtn.hidden = true;
+        if (stopBtn) stopBtn.hidden = false;
+      });
+    }
+  }
+
+  if (stopBtn) {
+    stopBtn.addEventListener('click', () => {
+      if (window.speechSynthesis) window.speechSynthesis.cancel();
+      stopBtn.hidden = true;
+      if (speakBtn) speakBtn.hidden = false;
+    });
+  }
+}
+
+/**
+ * Low-Data Mode Toggle inside Course View
+ */
+function initCourseLowDataToggle() {
+  const STORAGE_KEY = 'pastors_low_data_mode';
+  const btn = document.getElementById('btnLowDataMode');
+  const sync = (enabled) => {
+    document.body.classList.toggle('low-data-mode', Boolean(enabled));
+    if (btn) {
+      btn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+      btn.classList.toggle('is-active', Boolean(enabled));
+      btn.textContent = enabled ? '📶 Low Data: ON' : '📶 Low Data';
+    }
+  };
+  let enabled = false;
+  try { enabled = localStorage.getItem(STORAGE_KEY) === '1'; } catch {}
+  sync(enabled);
+  if (btn) {
+    btn.addEventListener('click', () => {
+      enabled = !document.body.classList.contains('low-data-mode');
+      try { localStorage.setItem(STORAGE_KEY, enabled ? '1' : '0'); } catch {}
+      sync(enabled);
     });
   }
 }

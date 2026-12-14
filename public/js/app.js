@@ -28,8 +28,42 @@ document.addEventListener('DOMContentLoaded', () => {
   initAdminLiveSearch();
   initPasswordToggles();
   initOfflinePwa();
+  initLowDataMode();
   initUoPeopleSidebarWidgets();
 });
+
+// Low-Data Mode Toggle (2G/3G Rural Connectivity Support)
+function initLowDataMode() {
+  const STORAGE_KEY = 'pastors_low_data_mode';
+  const applyState = (enabled) => {
+    document.body.classList.toggle('low-data-mode', Boolean(enabled));
+    document.querySelectorAll('#btnLowDataMode, .btn-low-data-toggle').forEach(btn => {
+      btn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+      btn.classList.toggle('is-active', Boolean(enabled));
+      btn.textContent = enabled ? '📶 Low Data: ON' : '📶 Low Data';
+    });
+  };
+
+  let enabled = false;
+  try {
+    enabled = localStorage.getItem(STORAGE_KEY) === '1';
+  } catch {
+    enabled = false;
+  }
+  applyState(enabled);
+
+  document.querySelectorAll('#btnLowDataMode, .btn-low-data-toggle').forEach(btn => {
+    btn.addEventListener('click', () => {
+      enabled = !document.body.classList.contains('low-data-mode');
+      try {
+        localStorage.setItem(STORAGE_KEY, enabled ? '1' : '0');
+      } catch {
+        // ignore storage quota errors
+      }
+      applyState(enabled);
+    });
+  });
+}
 
 // Universal Password Show/Hide Toggle (works on Login, Register, Admin forms)
 function initPasswordToggles() {

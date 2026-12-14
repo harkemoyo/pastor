@@ -3088,3 +3088,227 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   Tier 4 Pedagogy: Audio Player, Handwritten Uploads, Low-Data & Scripture
+   ========================================================================== */
+.bp-tool-text-btn {
+  width: auto !important;
+  padding: 0 12px;
+  min-height: 44px;
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: #192F47;
+  white-space: nowrap;
+}
+
+.bp-audio-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 14px 28px 0;
+  padding: 14px 18px;
+  background: #F4F0E7;
+  border: 1px solid #D9C7AA;
+  border-left: 4px solid #192F47;
+  border-radius: 10px;
+}
+
+.bp-audio-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.bp-audio-icon {
+  font-size: 1.5rem;
+}
+
+.bp-audio-title {
+  display: block;
+  color: #0B192C;
+  font-size: 1rem;
+}
+
+.bp-audio-sub {
+  display: block;
+  color: #4A5560;
+  font-size: 0.88rem;
+}
+
+.bp-audio-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.bp-native-audio {
+  max-width: 280px;
+  height: 44px;
+}
+
+.bp-speed-group {
+  display: inline-flex;
+  border: 1px solid #D9C7AA;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #FCFDFD;
+}
+
+.bp-speed-btn {
+  min-width: 48px;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: none;
+  border-right: 1px solid #E3DACA;
+  background: transparent;
+  color: #192F47;
+  font-weight: 700;
+  font-size: 0.88rem;
+  cursor: pointer;
+}
+
+.bp-speed-btn:last-child {
+  border-right: none;
+}
+
+.bp-speed-btn.active {
+  background: #192F47;
+  color: #FCFDFD;
+}
+
+.assignment-upload-box {
+  margin: 14px 0;
+  padding: 14px 16px;
+  background: #F4F0E7;
+  border: 1px dashed #192F47;
+  border-radius: 10px;
+}
+
+.assignment-upload-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.assignment-file-input {
+  min-height: 44px;
+  padding: 6px 0;
+  font-size: 0.95rem;
+}
+
+.assignment-file-preview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  background: #FCFDFD;
+  border: 1px solid #E3DACA;
+  border-radius: 8px;
+}
+
+.assignment-upload-thumb {
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid #D9C7AA;
+}
+
+.assignment-file-chip {
+  font-weight: 700;
+  color: #192F47;
+}
+
+.scripture-ref-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  margin: 0 2px;
+  border: 1px solid #D9C7AA;
+  border-radius: 6px;
+  background: #F4F0E7;
+  color: #670C21;
+  font-weight: 700;
+  font-size: 0.96em;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+}
+
+.scripture-ref-chip:hover,
+.scripture-ref-chip:focus-visible {
+  background: #192F47;
+  color: #FCFDFD;
+  border-color: #192F47;
+}
+
+.scripture-popover-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(11, 25, 44, 0.62);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  z-index: 1200;
+}
+
+.scripture-popover-backdrop[hidden] {
+  display: none;
+}
+
+.scripture-popover-card {
+  width: 100%;
+  max-width: 560px;
+  background: #FCFDFD;
+  border: 2px solid #192F47;
+  border-radius: 14px;
+  padding: 22px 24px;
+  box-shadow: 0 18px 42px rgba(11, 25, 44, 0.25);
+}
+
+.scripture-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.scripture-popover-head h3 {
+  margin: 0;
+  color: #0B192C;
+  font-size: 1.25rem;
+}
+
+.scripture-popover-verse {
+  margin: 0 0 18px;
+  padding: 14px 16px;
+  background: #F4F0E7;
+  border-left: 4px solid #670C21;
+  border-radius: 8px;
+  color: #0B192C;
+  font-size: 1.1rem;
+  line-height: 1.65;
+}
+
+.scripture-popover-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+@media (max-width: 720px) {
+  .bp-audio-bar {
+    margin: 12px 14px 0;
+  }
+}
