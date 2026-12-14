@@ -73,21 +73,47 @@ function computeIntegritySignature(rec) {
   return crypto.createHmac('sha256', HMAC_SECRET).update(canonical).digest('hex').slice(0, 24);
 }
 
+let transcriptTableAvailable = null;
+let transcriptTableMissing = false;
+let transcriptUnavailableSince = 0;
+
+function canQueryTranscriptTable() {
+  if (!supabaseAdmin) return false;
+  if (transcriptTableAvailable !== false) return true;
+  const backoffMs = transcriptTableMissing ? 10 * 60 * 1000 : 60 * 1000;
+  return (Date.now() - transcriptUnavailableSince) >= backoffMs;
+}
+
+function noteTranscriptResult(error) {
+  if (!error) {
+    transcriptTableAvailable = true;
+    transcriptTableMissing = false;
+    transcriptUnavailableSince = 0;
+    return true;
+  }
+  const code = String(error.code || '');
+  const msg = String(error.message || error || '');
+  transcriptTableAvailable = false;
+  transcriptTableMissing = code === '42P01' || code === 'PGRST205' || /does not exist|schema cache/i.test(msg);
+  transcriptUnavailableSince = Date.now();
+  return false;
+}
+
 async function listTranscriptRecords() {
   const local = readAllLocalRecords();
-  if (!supabaseAdmin) return local;
+  if (!canQueryTranscriptTable()) return local;
   try {
     const { data, error } = await supabaseAdmin
       .from('transcript_records')
       .select('*');
-    if (!error && Array.isArray(data) && data.length > 0) {
+    if (noteTranscriptResult(error) && Array.isArray(data) && data.length > 0) {
       const byId = new Map();
       local.forEach(r => byId.set(r.id, r));
       data.forEach(r => byId.set(r.id, { ...byId.get(r.id), ...r }));
       return Array.from(byId.values());
     }
-  } catch {
-    // fallback to local
+  } catch (err) {
+    noteTranscriptResult(err);
   }
   return local;
 }

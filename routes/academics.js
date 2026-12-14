@@ -183,11 +183,14 @@ router.get('/api/courses/:id/submissions', requireAuth, async (req, res) => {
   }
   const username = req.session.user.username || req.session.user.email;
   const course = allCourses.find(c => Number(c.id) === courseId);
-  const subs = await getSubmissions({ course_id: courseId, student_username: username });
-  const discussions = (await getDiscussions(courseId)).filter(
+  const [subs, rawDiscussions, peerReviews] = await Promise.all([
+    getSubmissions({ course_id: courseId, student_username: username }),
+    getDiscussions(courseId),
+    getPeerReviews(courseId)
+  ]);
+  const discussions = rawDiscussions.filter(
     d => String(d.author_username || '').toLowerCase() === String(username).toLowerCase()
   );
-  const peerReviews = await getPeerReviews(courseId);
   const summary = computeCourseGradeSummary(subs, discussions, course ? course.grade_weights : null);
 
   res.json({
@@ -396,13 +399,14 @@ router.get('/api/courses/:id/modules/:moduleId/discussions', requireAuth, async 
   if (!isCourseEnrolled(allCourses, courseId, req.session.user)) {
     return res.status(403).json({ success: false, error: 'You are not enrolled in this course.' });
   }
-  const posts = await getDiscussions(courseId, moduleId);
-
-  // Include ONLY public assignment submissions for peer feedback (Learning Journals stay strictly private!)
   const username = String(req.session.user.username || '').toLowerCase();
-  const moduleSubs = (await getSubmissions({ course_id: courseId, module_id: moduleId }))
-    .filter(s => s.submission_type === 'assignment' && s.content_text);
-  const peerReviews = await getPeerReviews(courseId);
+  const [posts, rawModuleSubs, peerReviews] = await Promise.all([
+    getDiscussions(courseId, moduleId),
+    getSubmissions({ course_id: courseId, module_id: moduleId }),
+    getPeerReviews(courseId)
+  ]);
+  // Include ONLY public assignment submissions for peer feedback (Learning Journals stay strictly private!)
+  const moduleSubs = rawModuleSubs.filter(s => s.submission_type === 'assignment' && s.content_text);
 
   const peerSubmissions = moduleSubs
     .filter(s => String(s.student_username || '').toLowerCase() !== username)
@@ -551,16 +555,19 @@ router.get('/teacher/grading', requireTeacher, async (req, res) => {
     return true;
   }
 
-  const peerReviewsBySub = new Map();
-  for (const cId of allowedCourseIds) {
-    const reviews = await getPeerReviews(cId);
-    reviews.forEach(rv => {
-      if (!peerReviewsBySub.has(rv.submission_id)) peerReviewsBySub.set(rv.submission_id, []);
-      peerReviewsBySub.get(rv.submission_id).push(rv);
-    });
-  }
+  const allowedCourseIdList = Array.from(allowedCourseIds);
+  const [allPeerReviews, allSubs, allDiscussions] = await Promise.all([
+    getPeerReviews(allowedCourseIdList),
+    getSubmissions(),
+    getDiscussions(allowedCourseIdList)
+  ]);
 
-  const allSubs = await getSubmissions();
+  const peerReviewsBySub = new Map();
+  allPeerReviews.forEach(rv => {
+    if (!peerReviewsBySub.has(rv.submission_id)) peerReviewsBySub.set(rv.submission_id, []);
+    peerReviewsBySub.get(rv.submission_id).push(rv);
+  });
+
   const scopedSubs = allSubs
     .filter(s =>
       !s.is_practice &&
@@ -586,11 +593,12 @@ router.get('/teacher/grading', requireTeacher, async (req, res) => {
 
   // Top-level student discussion posts for grading participation
   const discussionItems = [];
-  for (const cId of allowedCourseIds) {
-    const course = allCourses.find(c => Number(c.id) === Number(cId));
-    const posts = (await getDiscussions(cId)).filter(p => !p.parent_id && p.author_role === 'student');
-    posts.forEach(p => {
+  allDiscussions
+    .filter(p => !p.parent_id && p.author_role === 'student')
+    .forEach(p => {
+      const cId = Number(p.course_id);
       if (studentAllowedForTeacher(p.course_id, p.author_username) && (isStaffAdmin || allowedModulePairs.has(`${p.course_id}:${p.module_id}`))) {
+        const course = allCourses.find(c => Number(c.id) === cId);
         const mod = course && (course.modules || []).find(m => Number(m.id) === Number(p.module_id));
         discussionItems.push({
           ...p,
@@ -599,7 +607,6 @@ router.get('/teacher/grading', requireTeacher, async (req, res) => {
         });
       }
     });
-  }
 
   const filterStatus = req.query.status || 'all';
   const filteredSubs = filterStatus === 'pending'
@@ -850,10 +857,17 @@ async function computeTranscriptData(targetUser, selectedCourseId = 'all', saved
   let gradedCredits = 0;
   let gradedCourseCount = 0;
 
+  const activeCourseIds = activeCourses.map(c => c.id);
+  const [allStudentSubs, allActiveDiscs] = await Promise.all([
+    getSubmissions({ student_username: username }),
+    getDiscussions(activeCourseIds)
+  ]);
+
   for (const course of activeCourses) {
-    const subs = await getSubmissions({ course_id: course.id, student_username: username });
-    const disc = (await getDiscussions(course.id)).filter(
-      d => String(d.author_username || '').toLowerCase() === String(username).toLowerCase()
+    const subs = allStudentSubs.filter(s => Number(s.course_id) === Number(course.id));
+    const disc = allActiveDiscs.filter(
+      d => Number(d.course_id) === Number(course.id) &&
+        String(d.author_username || '').toLowerCase() === String(username).toLowerCase()
     );
     const gradeSummary = computeCourseGradeSummary(subs, disc, course.grade_weights || null);
     const baseCompletion = getUserCompletionPercent(username, course);
@@ -1205,8 +1219,11 @@ router.get('/courses/:id/certificate', requireAuth, async (req, res) => {
   const student = (await resolveStudentRecord(req.session.user.username || req.session.user.email)) || req.session.user;
   const username = student.username || student.email;
   const completionPct = getUserCompletionPercent(username, course);
-  const subs = await getSubmissions({ course_id: course.id, student_username: username });
-  const disc = (await getDiscussions(course.id)).filter(
+  const [subs, rawDisc] = await Promise.all([
+    getSubmissions({ course_id: course.id, student_username: username }),
+    getDiscussions(course.id)
+  ]);
+  const disc = rawDisc.filter(
     d => String(d.author_username || '').toLowerCase() === String(username).toLowerCase()
   );
   const gradeSummary = computeCourseGradeSummary(subs, disc, course.grade_weights || null);
@@ -1467,10 +1484,16 @@ async function buildStudentAcademicsContext(sessionUser) {
   const passedCourseCodes = [];
   const courseStatusByCode = {};
 
+  const [allAcademicSubs, allAcademicDiscs] = await Promise.all([
+    getSubmissions({ student_username: username }),
+    getDiscussions(allCourses.map(c => c.id))
+  ]);
+
   for (const c of allCourses) {
-    const subs = await getSubmissions({ course_id: c.id, student_username: username });
-    const disc = (await getDiscussions(c.id)).filter(
-      d => String(d.author_username || '').toLowerCase() === uLower
+    const subs = allAcademicSubs.filter(s => Number(s.course_id) === Number(c.id));
+    const disc = allAcademicDiscs.filter(
+      d => Number(d.course_id) === Number(c.id) &&
+        String(d.author_username || '').toLowerCase() === uLower
     );
     const gs = computeCourseGradeSummary(subs, disc, c.grade_weights || null);
     const comp = getUserCompletionPercent(username, c);

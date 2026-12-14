@@ -7,6 +7,38 @@ const { getCachedJson, setCachedJson } = require('./cloud-store');
 const { sanitizeRichHtml } = require('./sanitize-html');
 
 const DATA_DIR = path.join(__dirname, '../data');
+const { getActiveClient } = require('./cloud-store');
+
+// Per-table availability cache so missing/un-migrated Supabase tables fall back immediately
+const SUPA_MISSING_BACKOFF_MS = 10 * 60 * 1000;
+const SUPA_ERROR_BACKOFF_MS = 60 * 1000;
+const supaTableHealth = new Map();
+
+function getSupaClient() {
+  return getActiveClient() || supabaseAdmin;
+}
+
+function canQuerySupaTable(table) {
+  const client = getSupaClient();
+  if (!client) return null;
+  const st = supaTableHealth.get(table);
+  if (!st || st.available !== false) return client;
+  const backoff = st.missing ? SUPA_MISSING_BACKOFF_MS : SUPA_ERROR_BACKOFF_MS;
+  if ((Date.now() - st.since) < backoff) return null;
+  return client;
+}
+
+function noteSupaResult(table, error) {
+  if (!error) {
+    supaTableHealth.set(table, { available: true, missing: false, since: 0 });
+    return true;
+  }
+  const code = String(error.code || '');
+  const msg = String(error.message || error || '');
+  const missing = code === '42P01' || code === 'PGRST205' || /does not exist|schema cache/i.test(msg);
+  supaTableHealth.set(table, { available: false, missing, since: Date.now() });
+  return false;
+}
 
 function dataFilePath(filename) {
   return path.join(DATA_DIR, filename);
@@ -279,16 +311,17 @@ function computeCourseGradeSummary(submissions = [], discussions = [], customWei
 // ==========================================================================
 async function getSubmissions(filter = {}) {
   let rows = null;
-  if (supabaseAdmin) {
+  const supa = canQuerySupaTable('submissions');
+  if (supa) {
     try {
-      let q = supabaseAdmin.from('submissions').select('*').order('created_at', { ascending: false });
+      let q = supa.from('submissions').select('*').order('created_at', { ascending: false });
       if (filter.course_id) q = q.eq('course_id', Number(filter.course_id));
       if (filter.student_username) q = q.eq('student_username', filter.student_username);
       if (filter.module_id) q = q.eq('module_id', Number(filter.module_id));
       const { data, error } = await q;
-      if (!error && Array.isArray(data)) rows = data;
-    } catch {
-      // fall through to local
+      if (noteSupaResult('submissions', error) && Array.isArray(data)) rows = data;
+    } catch (err) {
+      noteSupaResult('submissions', err);
     }
   }
 
@@ -343,9 +376,11 @@ async function saveSubmission(payload) {
     updated_at: now
   };
 
-  if (supabaseAdmin) {
+  const supa = canQuerySupaTable('submissions');
+  if (supa) {
     try {
-      await supabaseAdmin.from('submissions').upsert([record], { onConflict: 'id' });
+      const { error } = await supa.from('submissions').upsert([record], { onConflict: 'id' });
+      noteSupaResult('submissions', error);
     } catch {
       // keep local copy regardless
     }
@@ -461,27 +496,54 @@ async function flagSubmissionIntegrity(subId, { flagged = true, reason = '', fla
 // ==========================================================================
 // Discussion Forums (Weekly Cohort Threads)
 // ==========================================================================
-async function getDiscussions(courseId, moduleId = null) {
+async function getDiscussions(courseIdOrIds, moduleId = null) {
+  const isArrayInput = Array.isArray(courseIdOrIds);
+  const courseIds = isArrayInput
+    ? Array.from(new Set(courseIdOrIds.map(id => Number(id)).filter(Number.isFinite)))
+    : [Number(courseIdOrIds)].filter(Number.isFinite);
+  if (courseIds.length === 0) return [];
+
   let rows = null;
-  if (supabaseAdmin) {
+  const supa = canQuerySupaTable('discussion_posts');
+  if (supa) {
     try {
-      let q = supabaseAdmin
+      let q = supa
         .from('discussion_posts')
         .select('*')
-        .eq('course_id', Number(courseId))
         .order('created_at', { ascending: true });
-      if (moduleId !== null && moduleId !== undefined) {
-        q = q.eq('module_id', Number(moduleId));
+      if (courseIds.length === 1) {
+        q = q.eq('course_id', courseIds[0]);
+        if (moduleId !== null && moduleId !== undefined) {
+          q = q.eq('module_id', Number(moduleId));
+        }
+        const { data, error } = await q;
+        if (noteSupaResult('discussion_posts', error) && Array.isArray(data)) rows = data;
+      } else if (typeof q.in === 'function') {
+        q = q.in('course_id', courseIds);
+        if (moduleId !== null && moduleId !== undefined) {
+          q = q.eq('module_id', Number(moduleId));
+        }
+        const { data, error } = await q;
+        if (noteSupaResult('discussion_posts', error) && Array.isArray(data)) rows = data;
+      } else {
+        const chunks = await Promise.all(courseIds.map(cid => {
+          let subQ = supa.from('discussion_posts').select('*').eq('course_id', cid).order('created_at', { ascending: true });
+          if (moduleId !== null && moduleId !== undefined) subQ = subQ.eq('module_id', Number(moduleId));
+          return subQ;
+        }));
+        const firstErr = chunks.find(c => c && c.error)?.error;
+        if (noteSupaResult('discussion_posts', firstErr)) {
+          rows = chunks.flatMap(c => (Array.isArray(c?.data) ? c.data : []));
+        }
       }
-      const { data, error } = await q;
-      if (!error && Array.isArray(data)) rows = data;
-    } catch {
-      // fallback
+    } catch (err) {
+      noteSupaResult('discussion_posts', err);
     }
   }
 
   if (!rows) {
-    rows = readLocalJson('discussions.json', []).filter(p => Number(p.course_id) === Number(courseId));
+    const idSet = new Set(courseIds);
+    rows = readLocalJson('discussions.json', []).filter(p => idSet.has(Number(p.course_id)));
     if (moduleId !== null && moduleId !== undefined) {
       rows = rows.filter(p => Number(p.module_id) === Number(moduleId));
     }
@@ -565,20 +627,37 @@ async function gradeDiscussionPost(postId, { score, feedback, gradedBy }) {
 // ==========================================================================
 // Peer Reviews
 // ==========================================================================
-async function getPeerReviews(courseId) {
-  if (supabaseAdmin) {
+async function getPeerReviews(courseIdOrIds) {
+  const courseIds = Array.isArray(courseIdOrIds)
+    ? Array.from(new Set(courseIdOrIds.map(id => Number(id)).filter(Number.isFinite)))
+    : [Number(courseIdOrIds)].filter(Number.isFinite);
+  if (courseIds.length === 0) return [];
+
+  const supa = canQuerySupaTable('peer_reviews');
+  if (supa) {
     try {
-      const { data, error } = await supabaseAdmin
-        .from('peer_reviews')
-        .select('*')
-        .eq('course_id', Number(courseId))
-        .order('created_at', { ascending: false });
-      if (!error && Array.isArray(data)) return data;
-    } catch {
-      // fallback
+      let q = supa.from('peer_reviews').select('*').order('created_at', { ascending: false });
+      if (courseIds.length === 1) {
+        const { data, error } = await q.eq('course_id', courseIds[0]);
+        if (noteSupaResult('peer_reviews', error) && Array.isArray(data)) return data;
+      } else if (typeof q.in === 'function') {
+        const { data, error } = await q.in('course_id', courseIds);
+        if (noteSupaResult('peer_reviews', error) && Array.isArray(data)) return data;
+      } else {
+        const chunks = await Promise.all(courseIds.map(cid =>
+          supa.from('peer_reviews').select('*').eq('course_id', cid).order('created_at', { ascending: false })
+        ));
+        const firstErr = chunks.find(c => c && c.error)?.error;
+        if (noteSupaResult('peer_reviews', firstErr)) {
+          return chunks.flatMap(c => (Array.isArray(c?.data) ? c.data : []));
+        }
+      }
+    } catch (err) {
+      noteSupaResult('peer_reviews', err);
     }
   }
-  return readLocalJson('peer-reviews.json', []).filter(r => Number(r.course_id) === Number(courseId));
+  const idSet = new Set(courseIds);
+  return readLocalJson('peer-reviews.json', []).filter(r => idSet.has(Number(r.course_id)));
 }
 
 async function addPeerReview(payload) {
@@ -633,16 +712,17 @@ async function addPeerReview(payload) {
 // Course Announcements
 // ==========================================================================
 async function getAnnouncements(courseId) {
-  if (supabaseAdmin) {
+  const supa = canQuerySupaTable('course_announcements');
+  if (supa) {
     try {
-      const { data, error } = await supabaseAdmin
+      const { data, error } = await supa
         .from('course_announcements')
         .select('*')
         .eq('course_id', Number(courseId))
         .order('created_at', { ascending: false });
-      if (!error && Array.isArray(data)) return data;
-    } catch {
-      // fallback
+      if (noteSupaResult('course_announcements', error) && Array.isArray(data)) return data;
+    } catch (err) {
+      noteSupaResult('course_announcements', err);
     }
   }
   return readLocalJson('announcements.json', [])

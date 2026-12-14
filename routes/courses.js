@@ -442,14 +442,14 @@ router.get('/', requireAuth, async (req, res) => {
   const enrichedCourses = visibleCourses.map(c => enrichCourseStats(c, userProg));
 
   const username = req.session.user.username || req.session.user.email;
-  const userSubs = await getSubmissions({ student_username: username });
-  const allUserDiscussions = [];
-  for (const c of enrichedCourses) {
-    const posts = (await getDiscussions(c.id)).filter(
-      d => String(d.author_username || '').toLowerCase() === String(username).toLowerCase()
-    );
-    allUserDiscussions.push(...posts);
-  }
+  const courseIds = enrichedCourses.map(c => c.id);
+  const [userSubs, courseDiscs] = await Promise.all([
+    getSubmissions({ student_username: username }),
+    getDiscussions(courseIds)
+  ]);
+  const allUserDiscussions = courseDiscs.filter(
+    d => String(d.author_username || '').toLowerCase() === String(username).toLowerCase()
+  );
   const workToDo = buildWorkToDo(enrichedCourses, {
     submissions: userSubs,
     discussions: allUserDiscussions
@@ -638,12 +638,12 @@ router.get('/courses/:id', requireAuth, async (req, res) => {
   course.studentUsername = req.session?.user?.username || '';
   course.userRole = req.session?.user?.role || 'student';
 
-  const [liveAnnouncements, mySubs, courseDiscussions, allUserSubs] = await Promise.all([
+  const [liveAnnouncements, courseDiscussions, allUserSubs] = await Promise.all([
     getAnnouncements(courseId),
-    getSubmissions({ course_id: courseId, student_username: username }),
     getDiscussions(courseId),
     getSubmissions({ student_username: username })
   ]);
+  const mySubs = allUserSubs.filter(s => Number(s.course_id) === courseId);
   const myDiscussions = courseDiscussions.filter(
     d => String(d.author_username || '').toLowerCase() === String(username).toLowerCase()
   );

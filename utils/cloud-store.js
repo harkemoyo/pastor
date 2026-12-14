@@ -12,10 +12,13 @@
 const { supabaseAdmin } = require('../config/supabase');
 
 const TABLE_NAME = 'lms_state_stores';
-const HYDRATE_TTL_MS = 15 * 1000;
+const HYDRATE_TTL_MS = 2 * 60 * 1000;
+const WRITE_REHYDRATE_TTL_MS = 30 * 1000;
 const UNAVAILABLE_BACKOFF_MS = 60 * 1000;
+const MISSING_TABLE_BACKOFF_MS = 10 * 60 * 1000;
 
 const STATIC_SKIP_REGEX = /\.(css|js|map|webp|png|jpe?g|gif|svg|ico|woff2?|ttf|eot|webmanifest)$/i;
+const LIGHTWEIGHT_SKIP_PATHS = new Set(['/login', '/forgot-password', '/logout', '/offline', '/manifest.webmanifest']);
 
 // Never mirror credential/session files into the shared JSONB state store
 const EXCLUDED_KEYS = new Set(['users', '.sessions']);
@@ -30,6 +33,7 @@ let hydratedOnce = false;
 let lastHydratedAt = 0;
 let cloudAvailable = null; // null = unknown, true = connected, false = missing table / error
 let unavailableSince = 0;
+let missingTable = false;
 let lastCloudError = null;
 let inFlightHydration = null;
 
@@ -116,6 +120,7 @@ function handleCloudError(err, context) {
   const isMissingTable = code === '42P01' || code === 'PGRST205' || /lms_state_stores|does not exist|schema cache/i.test(msg);
 
   cloudAvailable = false;
+  missingTable = isMissingTable;
   unavailableSince = Date.now();
   lastCloudError = isMissingTable
     ? 'Table public.lms_state_stores not found yet. Run supabase/lms-cloud-persistence.sql in Supabase SQL Editor.'
@@ -126,16 +131,17 @@ function handleCloudError(err, context) {
   }
 }
 
-async function hydrateFromCloud({ force = false } = {}) {
+async function hydrateFromCloud({ force = false, maxAgeMs = HYDRATE_TTL_MS } = {}) {
   if (!activeClient) {
     return { ok: false, mode: 'local' };
   }
 
   const now = Date.now();
-  if (cloudAvailable === false && !force && (now - unavailableSince) < UNAVAILABLE_BACKOFF_MS) {
+  const activeBackoffMs = missingTable ? MISSING_TABLE_BACKOFF_MS : UNAVAILABLE_BACKOFF_MS;
+  if (cloudAvailable === false && (!force || missingTable) && (now - unavailableSince) < activeBackoffMs) {
     return { ok: false, mode: 'fallback', error: lastCloudError };
   }
-  if (!force && hydratedOnce && (now - lastHydratedAt) < HYDRATE_TTL_MS) {
+  if (!force && hydratedOnce && (now - lastHydratedAt) < maxAgeMs) {
     return { ok: true, mode: 'cache', count: cache.size };
   }
   if (inFlightHydration) {
@@ -169,6 +175,7 @@ async function hydrateFromCloud({ force = false } = {}) {
       hydratedOnce = true;
       lastHydratedAt = Date.now();
       cloudAvailable = true;
+      missingTable = false;
       lastCloudError = null;
 
       // Run registered relational table hydration hooks so atomic rows override KV snapshots
@@ -207,12 +214,16 @@ async function flushPendingWrites() {
 async function cloudSyncMiddleware(req, res, next) {
   if (!activeClient) return next();
   const pathname = req.path || '';
-  if (pathname === '/sw.js' || STATIC_SKIP_REGEX.test(pathname)) {
+  const method = String(req.method || 'GET').toUpperCase();
+  if (pathname === '/sw.js' || STATIC_SKIP_REGEX.test(pathname) || (method === 'GET' && LIGHTWEIGHT_SKIP_PATHS.has(pathname))) {
     return next();
   }
 
-  const isWriteMethod = !['GET', 'HEAD', 'OPTIONS'].includes(String(req.method || 'GET').toUpperCase());
-  await hydrateFromCloud({ force: isWriteMethod });
+  const isWriteMethod = !['GET', 'HEAD', 'OPTIONS'].includes(method);
+  await hydrateFromCloud({
+    force: false,
+    maxAgeMs: isWriteMethod ? WRITE_REHYDRATE_TTL_MS : HYDRATE_TTL_MS
+  });
 
   const origEnd = res.end.bind(res);
   let endCalled = false;
@@ -294,6 +305,7 @@ function _setClientForTests(mockClient) {
   lastHydratedAt = 0;
   cloudAvailable = null;
   unavailableSince = 0;
+  missingTable = false;
   lastCloudError = null;
   inFlightHydration = null;
 }

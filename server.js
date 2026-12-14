@@ -45,8 +45,19 @@ app.get('/sw.js', (req, res) => {
   res.sendFile(path.join(__dirname, 'public/sw.js'));
 });
 
-// Static files
-app.use(express.static(path.join(__dirname, 'public')));
+// Static files with explicit cache lifetimes (CSS/JS URLs already carry ?v=assetVersion)
+app.use(express.static(path.join(__dirname, 'public'), {
+  maxAge: '7d',
+  setHeaders(res, filePath) {
+    if (filePath.endsWith('sw.js')) {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    } else if (filePath.endsWith('.webmanifest')) {
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+    } else if (filePath.includes(`${path.sep}uploads${path.sep}`)) {
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+    }
+  }
+}));
 
 // Body parsing middleware
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));

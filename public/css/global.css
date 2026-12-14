@@ -3,8 +3,7 @@
    Equipping Faithful Church Shepherds
    ========================================================================== */
 
-@import url('https://fonts.googleapis.com/css2?family=Lato:wght@400;700;900&family=Playfair+Display:wght@600;700;800&display=swap');
-@import url('/css/footer.css');
+/* System-first typography: removes render-blocking external @import latency on 3G */
 
 :root {
   /* Brand Palette: Deep Navy, Burgundy & Midnight Navy with Sand/Ivory neutrals (no gold) */

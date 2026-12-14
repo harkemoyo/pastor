@@ -20,12 +20,13 @@ const RELATIONAL_TABLES = [
   'practicum_submissions'
 ];
 
-const tableStatus = new Map(); // table -> { available: boolean|null, unavailableSince: number, error: string|null }
+const tableStatus = new Map(); // table -> { available: boolean|null, missingTable: boolean, unavailableSince: number, error: string|null }
 const UNAVAILABLE_BACKOFF_MS = 60 * 1000;
+const MISSING_TABLE_BACKOFF_MS = 10 * 60 * 1000;
 
 function getTableState(table) {
   if (!tableStatus.has(table)) {
-    tableStatus.set(table, { available: null, unavailableSince: 0, error: null });
+    tableStatus.set(table, { available: null, missingTable: false, unavailableSince: 0, error: null });
   }
   return tableStatus.get(table);
 }
@@ -38,9 +39,11 @@ function isMissingTableError(err) {
 
 function markTableError(table, err, op) {
   const st = getTableState(table);
+  const missing = isMissingTableError(err);
   st.available = false;
+  st.missingTable = missing;
   st.unavailableSince = Date.now();
-  st.error = isMissingTableError(err)
+  st.error = missing
     ? `Table public.${table} not created yet (run supabase/tier2-relational-scale.sql).`
     : `${op}: ${(err && err.message) || String(err)}`;
 }
@@ -48,6 +51,7 @@ function markTableError(table, err, op) {
 function markTableOk(table) {
   const st = getTableState(table);
   st.available = true;
+  st.missingTable = false;
   st.unavailableSince = 0;
   st.error = null;
 }
@@ -56,7 +60,8 @@ function canQueryTable(table, force = false) {
   const client = cloudStore.getActiveClient();
   if (!client) return false;
   const st = getTableState(table);
-  if (st.available === false && !force && (Date.now() - st.unavailableSince) < UNAVAILABLE_BACKOFF_MS) {
+  const backoffMs = st.missingTable ? MISSING_TABLE_BACKOFF_MS : UNAVAILABLE_BACKOFF_MS;
+  if (st.available === false && (!force || st.missingTable) && (Date.now() - st.unavailableSince) < backoffMs) {
     return false;
   }
   return true;

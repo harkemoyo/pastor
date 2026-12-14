@@ -909,12 +909,20 @@ router.get('/students/:studentId', requireAdmin, async (req, res) => {
     mentors: getUsers().filter(u => ['teacher', 'admin', 'super_admin'].includes(u.role)),
     standing: await (async () => {
       const uname = student.username || student.student_id;
+      const uLower = String(uname || '').toLowerCase();
+      const [allStudentSubs, allCourseDiscs] = await Promise.all([
+        getSubmissions({ student_username: uname }),
+        getDiscussions(allCourses.map(c => c.id))
+      ]);
       let totalQ = 0;
       let gradedC = 0;
       let gradedCoursesCount = 0;
       for (const c of allCourses) {
-        const subs = await getSubmissions({ course_id: c.id, student_username: uname });
-        const disc = (await getDiscussions(c.id)).filter(d => String(d.author_username || '').toLowerCase() === String(uname).toLowerCase());
+        const subs = allStudentSubs.filter(s => Number(s.course_id) === Number(c.id));
+        const disc = allCourseDiscs.filter(
+          d => Number(d.course_id) === Number(c.id) &&
+            String(d.author_username || '').toLowerCase() === uLower
+        );
         const gs = computeCourseGradeSummary(subs, disc, c.grade_weights || null);
         if (gs.averagePercent !== null) {
           const gp = letterToGradePoints(computeLetterGrade(gs.averagePercent));

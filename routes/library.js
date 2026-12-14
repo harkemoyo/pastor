@@ -13,6 +13,31 @@ const LIBRARY_TMP_FILE = path.join(os.tmpdir(), 'pastors-lms-library.json');
 const COURSES_FILE = path.join(__dirname, '../data/courses.json');
 const UPLOADS_DIR = path.join(__dirname, '../public/uploads/library');
 const MATERIAL_TYPES = ['video', 'document', 'audio', 'link'];
+let libraryTableAvailable = null;
+let libraryTableMissing = false;
+let libraryTableUnavailableSince = 0;
+
+function canQueryLibraryTable() {
+  if (!supabaseAdmin) return false;
+  if (libraryTableAvailable !== false) return true;
+  const backoffMs = libraryTableMissing ? 10 * 60 * 1000 : 60 * 1000;
+  return (Date.now() - libraryTableUnavailableSince) >= backoffMs;
+}
+
+function noteLibraryTableResult(error) {
+  if (!error) {
+    libraryTableAvailable = true;
+    libraryTableMissing = false;
+    libraryTableUnavailableSince = 0;
+    return true;
+  }
+  const code = String(error.code || '');
+  const msg = String(error.message || error || '');
+  libraryTableAvailable = false;
+  libraryTableMissing = code === '42P01' || code === 'PGRST205' || /does not exist|schema cache/i.test(msg);
+  libraryTableUnavailableSince = Date.now();
+  return false;
+}
 
 const ALLOWED_UPLOAD_EXTS = {
   '.pdf': 'application/pdf',
@@ -82,13 +107,13 @@ function normalizeMaterialType(type) {
 
 async function getMaterials() {
   const localItems = getLocalMaterials();
-  if (!supabaseAdmin) return localItems;
+  if (!canQueryLibraryTable()) return localItems;
   try {
     const { data, error } = await supabaseAdmin
       .from('library_materials')
       .select('*')
       .order('created_at', { ascending: false });
-    if (!error && Array.isArray(data) && data.length > 0) {
+    if (noteLibraryTableResult(error) && Array.isArray(data) && data.length > 0) {
       const byId = new Map();
       localItems.forEach(item => byId.set(item.id, item));
       data.forEach(item => {
@@ -103,8 +128,8 @@ async function getMaterials() {
       });
       return Array.from(byId.values());
     }
-  } catch {
-    // Graceful local fallback when offline or table not yet created
+  } catch (err) {
+    noteLibraryTableResult(err);
   }
   return localItems;
 }
