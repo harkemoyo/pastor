@@ -1,5 +1,5 @@
 /* Pastors LMS — Service Worker (Offline Lessons & App Shell) */
-const STATIC_CACHE = 'pastors-lms-v3';
+const STATIC_CACHE = 'pastors-lms-v4';
 const LESSON_CACHE = 'pastors-lms-lessons-v2';
 
 const APP_SHELL_URLS = [
@@ -51,11 +51,12 @@ self.addEventListener('message', (event) => {
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
+  if (req.cache === 'only-if-cached' && req.mode !== 'same-origin') return;
 
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never cache authentication, logout, admin, or API endpoints
+  // Never intercept authentication, logout, admin, or API endpoints
   if (
     url.pathname.startsWith('/login') ||
     url.pathname.startsWith('/logout') ||
@@ -65,6 +66,11 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/api/') ||
     url.pathname === '/sw.js'
   ) {
+    return;
+  }
+
+  // Bypass offline interception when user explicitly clicks Retry / Go Home (?online=1)
+  if (url.searchParams.get('online') === '1') {
     return;
   }
 
@@ -119,10 +125,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Other HTML navigations: network-first with /offline fallback
+  // Other HTML navigations: always try live network first; only show /offline when unreachable
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req).catch(() => caches.match(req).then((c) => c || caches.match('/offline')))
+      fetch(req).catch(() =>
+        caches.match(req).then((c) => {
+          if (c) return c;
+          return caches.match('/offline');
+        })
+      )
     );
   }
 });

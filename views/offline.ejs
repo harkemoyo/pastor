@@ -13,12 +13,14 @@
   <%- include('partials/header') %>
 
   <main class="main-content">
-    <section class="offline-card">
-      <h1>You Are Currently Offline</h1>
-      <p>Your phone or computer does not have an internet connection right now. Do not worry &mdash; you can still read any course lessons you opened earlier or saved for offline reading.</p>
+    <section class="offline-card" id="offlineCard">
+      <h1 id="offlineHeading">Unable to Reach Pastors LMS</h1>
+      <p id="offlineDescription">Either your internet connection dropped or the server is temporarily unreachable. Do not worry &mdash; any courses you opened earlier are still saved on your device.</p>
+      <p id="offlineRecoveryStatus" hidden></p>
       <div class="offline-actions">
-        <a href="/courses" class="btn btn-primary" id="btnOfflineCourses">Open Saved Courses</a>
-        <button type="button" class="btn btn-secondary" id="btnOfflineRetry" onclick="window.location.reload()">Try Again</button>
+        <a href="/?online=1" class="btn btn-primary" id="btnOfflineHome">Go to Home Page</a>
+        <a href="/courses" class="btn btn-secondary" id="btnOfflineCourses">Open Saved Courses</a>
+        <button type="button" class="btn btn-outline" id="btnOfflineRetry">Try Again</button>
       </div>
     </section>
   </main>

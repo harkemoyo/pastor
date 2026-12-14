@@ -725,6 +725,33 @@ function initOfflinePwa() {
       }
     });
   });
+
+  // Auto-recover if the Service Worker showed the offline fallback while the server is actually reachable
+  const offlineCard = document.getElementById('offlineCard');
+  if (offlineCard) {
+    const retryBtn = document.getElementById('btnOfflineRetry');
+    const recoveryEl = document.getElementById('offlineRecoveryStatus');
+    if (retryBtn) {
+      retryBtn.addEventListener('click', () => {
+        const target = window.location.pathname === '/offline' ? '/?online=1' : `${window.location.pathname}?online=1`;
+        window.location.replace(target);
+      });
+    }
+
+    if (navigator.onLine && window.location.pathname !== '/offline') {
+      fetch('/?online=1', { method: 'HEAD', cache: 'no-store' })
+        .then((res) => {
+          if (res && res.ok) {
+            if (recoveryEl) {
+              recoveryEl.hidden = false;
+              recoveryEl.textContent = 'Connection restored — loading page...';
+            }
+            window.location.reload();
+          }
+        })
+        .catch(() => {});
+    }
+  }
 }
 
 // UoPeople-style Collapsible Widgets, Live Time Widget & Overdue Dismiss Handler
