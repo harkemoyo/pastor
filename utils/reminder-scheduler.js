@@ -23,6 +23,12 @@ const {
 } = require('./catalog-repo');
 const { dispatchToStudent, getProviderStatus } = require('./notifications');
 
+function toEatDateIso(isoTimestamp) {
+  const ts = Date.parse(isoTimestamp);
+  if (!Number.isFinite(ts)) return String(isoTimestamp || '').slice(0, 10);
+  return new Date(ts + 3 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
 function wasAlreadySentToday(logs, { username, templateKey, courseId, todayEat }) {
   const uLower = String(username || '').toLowerCase();
   return (logs || []).some(log => {
@@ -30,7 +36,8 @@ function wasAlreadySentToday(logs, { username, templateKey, courseId, todayEat }
     const sameUser = String(log.recipient_username || '').toLowerCase() === uLower;
     const sameTemplate = String(log.template_key || '') === templateKey;
     const sameCourse = Number(log.course_id || 0) === Number(courseId || 0);
-    const sameDay = String(log.sent_at || '').slice(0, 10) === todayEat;
+    const sentEatDate = log.sent_eat_date || toEatDateIso(log.sent_at);
+    const sameDay = sentEatDate === todayEat;
     return sameUser && sameTemplate && sameCourse && sameDay;
   });
 }

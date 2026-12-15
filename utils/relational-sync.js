@@ -124,22 +124,31 @@ function queueRowDelete(table, pkValue, pkCol = 'id') {
  * Hydrate all available row-level tables into cloudStore's in-memory cache
  * (overriding stale JSONB snapshots whenever row-level rows exist).
  */
-async function hydrateRelationalTables({ force = false } = {}) {
+async function hydrateRelationalTables({ force = false, deferApply = false } = {}) {
   const client = cloudStore.getActiveClient();
-  if (!client) return;
+  if (!client) return null;
 
-  await Promise.all(RELATIONAL_TABLES.map(async (table) => {
-    if (!canQueryTable(table, force)) return;
+  const fetched = await Promise.all(RELATIONAL_TABLES.map(async (table) => {
+    if (!canQueryTable(table, force)) return null;
     try {
       const { data, error } = await client.from(table).select('*');
       if (error) {
         markTableError(table, error, 'select');
-        return;
+        return null;
       }
       markTableOk(table);
       const rows = Array.isArray(data) ? data : [];
-      if (rows.length === 0) return;
+      return rows.length > 0 ? { table, rows } : null;
+    } catch (err) {
+      markTableError(table, err, 'select');
+      return null;
+    }
+  }));
 
+  const applySnapshots = () => {
+    for (const item of fetched) {
+      if (!item) continue;
+      const { table, rows } = item;
       if (table === 'cohorts') {
         cloudStore.seedCacheEntry('cohorts', rows);
       } else if (table === 'teaching_assignments') {
@@ -163,10 +172,12 @@ async function hydrateRelationalTables({ force = false } = {}) {
           accounts: mergedAccounts
         });
       }
-    } catch (err) {
-      markTableError(table, err, 'select');
     }
-  }));
+  };
+
+  if (deferApply) return applySnapshots;
+  applySnapshots();
+  return null;
 }
 
 function getRelationalStatus() {

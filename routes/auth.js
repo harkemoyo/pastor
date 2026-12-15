@@ -910,76 +910,56 @@ router.post('/login', loginLimiter, async (req, res) => {
       let emailToUse = cleanUsername;
       console.log('[LOGIN] Step 1 Supabase Auth | isEmail:', isEmail);
       
-      // If it's a username or phone number, check Supabase FIRST (source of truth), then local users.json
+      // If it's a username, ID, or phone number, check Supabase ONCE using .or() and fetch full profile row
+      let prefetchedProfile = null;
       if (!isEmail) {
         const lookupClient = supabaseAdmin || supabase;
         let studentData = null;
 
-        // 1. Try username case-insensitively in Supabase
-        const userRes = await lookupClient
-          .from('students')
-          .select('email')
-          .ilike('username', cleanUsername)
-          .limit(1)
-          .maybeSingle();
-
-        console.log('[LOGIN] Supabase username lookup:', { found: !!userRes.data?.email, error: userRes.error?.message || null });
-        if (!userRes.error && userRes.data && userRes.data.email) {
-          studentData = userRes.data;
-        }
-
-        // 2. Try student_id case-insensitively if not found
-        if (!studentData) {
-          const idRes = await lookupClient
-            .from('students')
-            .select('email')
-            .ilike('student_id', cleanUsername)
-            .limit(1)
-            .maybeSingle();
-          console.log('[LOGIN] Supabase student_id lookup:', { found: !!idRes.data?.email, error: idRes.error?.message || null });
-          if (!idRes.error && idRes.data && idRes.data.email) {
-            studentData = idRes.data;
-          }
-        }
-
-        // 3. Try phone number (raw, 07..., +2547..., 2547...) if not found
-        if (!studentData && inputPhone) {
+        const orClauses = [
+          `username.ilike.${cleanUsername}`,
+          `student_id.ilike.${cleanUsername}`,
+          `full_name.ilike.${cleanUsername}`
+        ];
+        if (inputPhone) {
           const phoneVariants = new Set([cleanUsername, inputPhone]);
           if (inputPhone.startsWith('0') && inputPhone.length === 10) {
             phoneVariants.add('+254' + inputPhone.slice(1));
             phoneVariants.add('254' + inputPhone.slice(1));
           }
-          for (const phoneVal of phoneVariants) {
-            if (!phoneVal) continue;
-            const phoneRes = await lookupClient
-              .from('students')
-              .select('email')
-              .eq('phone', phoneVal)
-              .limit(1)
-              .maybeSingle();
-            if (!phoneRes.error && phoneRes.data && phoneRes.data.email) {
-              studentData = phoneRes.data;
-              console.log('[LOGIN] Supabase phone lookup matched:', phoneVal, '->', studentData.email);
-              break;
+          for (const pVal of phoneVariants) {
+            if (pVal && !/[(),]/.test(pVal)) {
+              orClauses.push(`phone.eq.${pVal}`);
             }
           }
         }
 
-        // 4. Try matching full_name case-insensitively if not found
+        const singleRes = await lookupClient
+          .from('students')
+          .select('*')
+          .or(orClauses.join(','))
+          .limit(1)
+          .maybeSingle();
+
+        if (!singleRes.error && singleRes.data && singleRes.data.email) {
+          studentData = singleRes.data;
+          prefetchedProfile = singleRes.data;
+        }
+
         if (!studentData) {
-          const nameRes = await lookupClient
-            .from('students')
-            .select('email')
-            .ilike('full_name', cleanUsername)
-            .limit(1)
-            .maybeSingle();
-          if (!nameRes.error && nameRes.data && nameRes.data.email) {
-            studentData = nameRes.data;
-            console.log('[LOGIN] Supabase full_name lookup matched:', studentData.email);
+          // Check local users.json before slow auth.admin.listUsers({ perPage: 200 })
+          const users = getUsers();
+          const localUser = users.find(u => {
+            const matchU = u.username && u.username.toLowerCase() === inputLower;
+            const matchId = u.student_id && u.student_id.toLowerCase() === inputLower;
+            const matchP = inputPhone && u.phone && normalizePhone(u.phone) === inputPhone;
+            return matchU || matchId || matchP;
+          });
+          if (localUser && localUser.email) {
+            studentData = { email: localUser.email };
           }
         }
 
-        // 5. Try Supabase Auth metadata lookup if admin client is available
         if (!studentData && supabaseAdmin) {
           try {
             const { data: authList } = await supabaseAdmin.auth.admin.listUsers({ perPage: 200 });
@@ -993,7 +973,6 @@ router.post('/login', loginLimiter, async (req, res) => {
               });
               if (found && found.email) {
                 studentData = { email: found.email };
-                console.log('[LOGIN] Found email from Supabase Auth admin metadata:', found.email);
               }
             }
           } catch (errList) {
@@ -1003,22 +982,6 @@ router.post('/login', loginLimiter, async (req, res) => {
 
         if (studentData && studentData.email) {
           emailToUse = studentData.email;
-          console.log('[LOGIN] Resolved identifier to Supabase email:', emailToUse);
-        } else {
-          // 6. Fallback to local users.json only if not found in Supabase
-          const users = getUsers();
-          const localUser = users.find(u => {
-            const matchU = u.username && u.username.toLowerCase() === inputLower;
-            const matchId = u.student_id && u.student_id.toLowerCase() === inputLower;
-            const matchP = inputPhone && u.phone && normalizePhone(u.phone) === inputPhone;
-            return matchU || matchId || matchP;
-          });
-          if (localUser && localUser.email) {
-            emailToUse = localUser.email;
-            console.log('[LOGIN] Resolved identifier from local users.json fallback:', emailToUse);
-          } else {
-            console.log('[LOGIN] Could not resolve identifier to any email in Supabase or local users.json');
-          }
         }
       }
       
@@ -1035,22 +998,26 @@ router.post('/login', loginLimiter, async (req, res) => {
         }
 
         if (data && data.user) {
-          const lookupClient = supabaseAdmin || supabase;
-          let { data: profileRow, error: profileError } = await lookupClient
-            .from('students')
-            .select('*')
-            .eq('auth_user_id', data.user.id)
-            .maybeSingle();
-
-          if (!profileRow && data.user.email) {
-            const byEmail = await lookupClient
+          let profileRow = prefetchedProfile;
+          if (!profileRow) {
+            const lookupClient = supabaseAdmin || supabase;
+            let { data: fetchedByAuth } = await lookupClient
               .from('students')
               .select('*')
-              .ilike('email', data.user.email)
-              .limit(1)
+              .eq('auth_user_id', data.user.id)
               .maybeSingle();
-            if (!byEmail.error && byEmail.data) {
-              profileRow = byEmail.data;
+            profileRow = fetchedByAuth || null;
+
+            if (!profileRow && data.user.email) {
+              const byEmail = await lookupClient
+                .from('students')
+                .select('*')
+                .ilike('email', data.user.email)
+                .limit(1)
+                .maybeSingle();
+              if (!byEmail.error && byEmail.data) {
+                profileRow = byEmail.data;
+              }
             }
           }
 

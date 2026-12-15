@@ -151,10 +151,17 @@ async function hydrateFromCloud({ force = false, maxAgeMs = HYDRATE_TTL_MS } = {
   const client = activeClient;
   inFlightHydration = (async () => {
     try {
-      const { data, error } = await client
-        .from(TABLE_NAME)
-        .select('store_key, payload');
+      // Run primary KV snapshot fetch and relational table fetches in parallel (1 RTT on cold start)
+      const [kvRes, hookResults] = await Promise.all([
+        client.from(TABLE_NAME).select('store_key, payload'),
+        Promise.all(postHydrateHooks.map(hook =>
+          Promise.resolve()
+            .then(() => hook({ force, deferApply: true }))
+            .catch(() => null)
+        ))
+      ]);
 
+      const { data, error } = kvRes || {};
       if (error) {
         handleCloudError(error, 'hydrate');
         return { ok: false, mode: 'fallback', error: lastCloudError };
@@ -178,12 +185,14 @@ async function hydrateFromCloud({ force = false, maxAgeMs = HYDRATE_TTL_MS } = {
       missingTable = false;
       lastCloudError = null;
 
-      // Run registered relational table hydration hooks so atomic rows override KV snapshots
-      for (const hook of postHydrateHooks) {
-        try {
-          await hook({ force });
-        } catch {
-          // Non-blocking relational hydration fallback
+      // Apply deferred relational rows AFTER KV snapshot so atomic rows always override stale JSONB blobs
+      for (const res of hookResults) {
+        if (typeof res === 'function') {
+          try {
+            res();
+          } catch {
+            // Non-blocking relational hydration fallback
+          }
         }
       }
       return { ok: true, mode: 'cloud', count: cache.size };
@@ -215,7 +224,13 @@ async function cloudSyncMiddleware(req, res, next) {
   if (!activeClient) return next();
   const pathname = req.path || '';
   const method = String(req.method || 'GET').toUpperCase();
-  if (pathname === '/sw.js' || STATIC_SKIP_REGEX.test(pathname) || (method === 'GET' && LIGHTWEIGHT_SKIP_PATHS.has(pathname))) {
+  if (
+    pathname === '/sw.js' ||
+    STATIC_SKIP_REGEX.test(pathname) ||
+    (method === 'GET' && LIGHTWEIGHT_SKIP_PATHS.has(pathname)) ||
+    (method === 'GET' && pathname === '/' && !(req.session && req.session.user)) ||
+    (method === 'GET' && pathname === '/reset-password')
+  ) {
     return next();
   }
 

@@ -78,9 +78,21 @@ function normalizeStudentIdFormat(id) {
   return String(id).trim().replace(/^STU-/i, 'IDA-');
 }
 
+const STUDENTS_CACHE_TTL_MS = 15 * 1000;
+let studentsCache = null;
+let studentsCacheAt = 0;
+
+function invalidateStudentsCache() {
+  studentsCache = null;
+  studentsCacheAt = 0;
+}
+
 // Read students from Supabase (source of truth for signups) and mirror into data/users.json
 // so both stores stay matched; fall back to users.json when Supabase is not configured.
 async function getStudents() {
+  if (studentsCache && (Date.now() - studentsCacheAt) < STUDENTS_CACHE_TTL_MS) {
+    return studentsCache;
+  }
   if (supabaseAdmin) {
     try {
       const { data, error } = await supabaseAdmin
@@ -163,13 +175,17 @@ async function getStudents() {
               changed = true;
             }
           }
-          if (changed || data.length > 0) {
+          if (changed) {
             saveUsers(localUsers);
           }
+          studentsCache = localUsers;
+          studentsCacheAt = Date.now();
           return localUsers;
         } catch (syncErr) {
           console.warn('Auto-sync Supabase students to users.json warning:', syncErr.message);
         }
+        studentsCache = data;
+        studentsCacheAt = Date.now();
         return data;
       }
       console.warn('Supabase students read failed, using local users.json:', error && error.message);
@@ -211,6 +227,7 @@ async function findStudent(id) {
 
 // Persist field changes for a student in BOTH Supabase and local data/users.json so they always match.
 async function updateStudent(student, fields) {
+  invalidateStudentsCache();
   const stampedFields = {
     ...fields,
     ...(fields.student_id ? { student_id: normalizeStudentIdFormat(fields.student_id) } : {}),
@@ -279,6 +296,7 @@ async function updateStudent(student, fields) {
 }
 
 function saveUsers(users) {
+  invalidateStudentsCache();
   return writeJson(USERS_FILE, users);
 }
 

@@ -63,9 +63,6 @@ app.use(express.static(path.join(__dirname, 'public'), {
 app.use(express.urlencoded({ extended: true, limit: '8mb' }));
 app.use(express.json({ limit: '8mb' }));
 
-// Cloud state sync middleware (hydrates Supabase stores on cold starts & flushes writes before response ends)
-app.use(cloudSyncMiddleware);
-
 const SESSION_SECRET = getAppSecret();
 const AUTH_COOKIE_NAME = 'pastors_auth';
 const DEFAULT_SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
@@ -139,6 +136,8 @@ class FileSessionStore extends session.Store {
     super();
     this.filePath = filePath;
     this.fallbackPath = path.join(os.tmpdir(), 'pastors-lms-sessions.json');
+    this.primaryReadOnly = false;
+    this.saveTimer = null;
     this.sessions = {};
     this.load();
   }
@@ -160,16 +159,20 @@ class FileSessionStore extends session.Store {
   }
 
   save() {
-    const serialized = JSON.stringify(this.sessions);
-    try {
-      fs.writeFileSync(this.filePath, serialized, 'utf8');
-    } catch {
-      try {
-        fs.writeFileSync(this.fallbackPath, serialized, 'utf8');
-      } catch {
-        // In strictly read-only environments, signed auth cookie maintains session state
-      }
-    }
+    // Debounce & write asynchronously so HTTP responses never block on disk I/O
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      const serialized = JSON.stringify(this.sessions);
+      const writeTarget = this.primaryReadOnly ? this.fallbackPath : this.filePath;
+      fs.writeFile(writeTarget, serialized, 'utf8', (err) => {
+        if (err && !this.primaryReadOnly) {
+          this.primaryReadOnly = true;
+          fs.writeFile(this.fallbackPath, serialized, 'utf8', () => {});
+        }
+      });
+    }, 250);
+    if (this.saveTimer.unref) this.saveTimer.unref();
   }
 
   get(sid, cb) {
@@ -278,6 +281,9 @@ app.use((req, res, next) => {
 
   next();
 });
+
+// Cloud state sync middleware (runs after auth restoration so public guest pages skip hydration)
+app.use(cloudSyncMiddleware);
 
 // User local attachment middleware
 app.use(attachUser);

@@ -12,10 +12,36 @@ const { getActiveClient } = require('./cloud-store');
 // Per-table availability cache so missing/un-migrated Supabase tables fall back immediately
 const SUPA_MISSING_BACKOFF_MS = 10 * 60 * 1000;
 const SUPA_ERROR_BACKOFF_MS = 60 * 1000;
+const SUPA_READ_CACHE_TTL_MS = 10 * 1000;
 const supaTableHealth = new Map();
+const supaReadCache = new Map();
+let lastReadCacheClient = null;
 
 function getSupaClient() {
   return getActiveClient() || supabaseAdmin;
+}
+
+function getSupaReadCache(table, key) {
+  const client = getSupaClient();
+  if (lastReadCacheClient !== client) {
+    supaReadCache.clear();
+    lastReadCacheClient = client;
+    return null;
+  }
+  const entry = supaReadCache.get(`${table}:${key}`);
+  if (!entry || (Date.now() - entry.at) >= SUPA_READ_CACHE_TTL_MS) return null;
+  return entry.rows;
+}
+
+function setSupaReadCache(table, key, rows) {
+  supaReadCache.set(`${table}:${key}`, { at: Date.now(), rows });
+}
+
+function invalidateSupaReadCache(table) {
+  const prefix = `${table}:`;
+  for (const k of supaReadCache.keys()) {
+    if (k.startsWith(prefix)) supaReadCache.delete(k);
+  }
 }
 
 function canQuerySupaTable(table) {
@@ -310,8 +336,13 @@ function computeCourseGradeSummary(submissions = [], discussions = [], customWei
 // Submissions (Assignments, Learning Journals, Quizzes, Exams)
 // ==========================================================================
 async function getSubmissions(filter = {}) {
-  let rows = null;
-  const supa = canQuerySupaTable('submissions');
+  const cacheKey = JSON.stringify({
+    c: filter.course_id ? Number(filter.course_id) : null,
+    u: filter.student_username ? String(filter.student_username).toLowerCase() : null,
+    m: filter.module_id ? Number(filter.module_id) : null
+  });
+  let rows = getSupaReadCache('submissions', cacheKey);
+  const supa = !rows ? canQuerySupaTable('submissions') : null;
   if (supa) {
     try {
       let q = supa.from('submissions').select('*').order('created_at', { ascending: false });
@@ -319,7 +350,10 @@ async function getSubmissions(filter = {}) {
       if (filter.student_username) q = q.eq('student_username', filter.student_username);
       if (filter.module_id) q = q.eq('module_id', Number(filter.module_id));
       const { data, error } = await q;
-      if (noteSupaResult('submissions', error) && Array.isArray(data)) rows = data;
+      if (noteSupaResult('submissions', error) && Array.isArray(data)) {
+        rows = data;
+        setSupaReadCache('submissions', cacheKey, rows);
+      }
     } catch (err) {
       noteSupaResult('submissions', err);
     }
@@ -379,6 +413,7 @@ async function saveSubmission(payload) {
     updated_at: now
   };
 
+  invalidateSupaReadCache('submissions');
   const supa = canQuerySupaTable('submissions');
   if (supa) {
     try {
@@ -429,6 +464,7 @@ async function gradeSubmission(subId, { score, feedback, gradedBy }) {
     updated_at: now
   };
 
+  invalidateSupaReadCache('submissions');
   if (supabaseAdmin) {
     try {
       await supabaseAdmin.from('submissions').update({
@@ -506,8 +542,9 @@ async function getDiscussions(courseIdOrIds, moduleId = null) {
     : [Number(courseIdOrIds)].filter(Number.isFinite);
   if (courseIds.length === 0) return [];
 
-  let rows = null;
-  const supa = canQuerySupaTable('discussion_posts');
+  const cacheKey = `${courseIds.join(',')}|${moduleId !== null && moduleId !== undefined ? Number(moduleId) : '*'}`;
+  let rows = getSupaReadCache('discussion_posts', cacheKey);
+  const supa = !rows ? canQuerySupaTable('discussion_posts') : null;
   if (supa) {
     try {
       let q = supa
@@ -539,6 +576,7 @@ async function getDiscussions(courseIdOrIds, moduleId = null) {
           rows = chunks.flatMap(c => (Array.isArray(c?.data) ? c.data : []));
         }
       }
+      if (rows) setSupaReadCache('discussion_posts', cacheKey, rows);
     } catch (err) {
       noteSupaResult('discussion_posts', err);
     }
@@ -571,6 +609,7 @@ async function addDiscussionPost(payload) {
     created_at: new Date().toISOString()
   };
 
+  invalidateSupaReadCache('discussion_posts');
   if (supabaseAdmin) {
     try {
       await supabaseAdmin.from('discussion_posts').insert([record]);
@@ -608,6 +647,7 @@ async function gradeDiscussionPost(postId, { score, feedback, gradedBy }) {
     graded_by: gradedBy || 'Instructor'
   };
 
+  invalidateSupaReadCache('discussion_posts');
   if (supabaseAdmin) {
     try {
       await supabaseAdmin.from('discussion_posts').update({
@@ -636,23 +676,35 @@ async function getPeerReviews(courseIdOrIds) {
     : [Number(courseIdOrIds)].filter(Number.isFinite);
   if (courseIds.length === 0) return [];
 
+  const cacheKey = courseIds.join(',');
+  const cached = getSupaReadCache('peer_reviews', cacheKey);
+  if (cached) return cached;
+
   const supa = canQuerySupaTable('peer_reviews');
   if (supa) {
     try {
       let q = supa.from('peer_reviews').select('*').order('created_at', { ascending: false });
       if (courseIds.length === 1) {
         const { data, error } = await q.eq('course_id', courseIds[0]);
-        if (noteSupaResult('peer_reviews', error) && Array.isArray(data)) return data;
+        if (noteSupaResult('peer_reviews', error) && Array.isArray(data)) {
+          setSupaReadCache('peer_reviews', cacheKey, data);
+          return data;
+        }
       } else if (typeof q.in === 'function') {
         const { data, error } = await q.in('course_id', courseIds);
-        if (noteSupaResult('peer_reviews', error) && Array.isArray(data)) return data;
+        if (noteSupaResult('peer_reviews', error) && Array.isArray(data)) {
+          setSupaReadCache('peer_reviews', cacheKey, data);
+          return data;
+        }
       } else {
         const chunks = await Promise.all(courseIds.map(cid =>
           supa.from('peer_reviews').select('*').eq('course_id', cid).order('created_at', { ascending: false })
         ));
         const firstErr = chunks.find(c => c && c.error)?.error;
         if (noteSupaResult('peer_reviews', firstErr)) {
-          return chunks.flatMap(c => (Array.isArray(c?.data) ? c.data : []));
+          const flat = chunks.flatMap(c => (Array.isArray(c?.data) ? c.data : []));
+          setSupaReadCache('peer_reviews', cacheKey, flat);
+          return flat;
         }
       }
     } catch (err) {
@@ -695,6 +747,7 @@ async function addPeerReview(payload) {
     created_at: new Date().toISOString()
   };
 
+  invalidateSupaReadCache('peer_reviews');
   if (supabaseAdmin) {
     try {
       await supabaseAdmin.from('peer_reviews').upsert([record], { onConflict: 'submission_id,reviewer_username' });
@@ -715,6 +768,10 @@ async function addPeerReview(payload) {
 // Course Announcements
 // ==========================================================================
 async function getAnnouncements(courseId) {
+  const cacheKey = String(Number(courseId));
+  const cached = getSupaReadCache('course_announcements', cacheKey);
+  if (cached) return cached;
+
   const supa = canQuerySupaTable('course_announcements');
   if (supa) {
     try {
@@ -723,7 +780,10 @@ async function getAnnouncements(courseId) {
         .select('*')
         .eq('course_id', Number(courseId))
         .order('created_at', { ascending: false });
-      if (noteSupaResult('course_announcements', error) && Array.isArray(data)) return data;
+      if (noteSupaResult('course_announcements', error) && Array.isArray(data)) {
+        setSupaReadCache('course_announcements', cacheKey, data);
+        return data;
+      }
     } catch (err) {
       noteSupaResult('course_announcements', err);
     }
@@ -744,6 +804,7 @@ async function addAnnouncement(payload) {
     created_at: new Date().toISOString()
   };
 
+  invalidateSupaReadCache('course_announcements');
   if (supabaseAdmin) {
     try {
       await supabaseAdmin.from('course_announcements').insert([record]);

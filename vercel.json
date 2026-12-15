@@ -2,11 +2,36 @@
   "version": 2,
   "builds": [
     {
+      "src": "public/**",
+      "use": "@vercel/static"
+    },
+    {
       "src": "server.js",
       "use": "@vercel/node"
     }
   ],
   "routes": [
+    {
+      "src": "^/(css|js|images|uploads)/(.+)$",
+      "headers": {
+        "cache-control": "public, max-age=604800, immutable"
+      },
+      "dest": "/public/$1/$2"
+    },
+    {
+      "src": "^/sw\\.js$",
+      "headers": {
+        "cache-control": "no-cache, no-store, must-revalidate"
+      },
+      "dest": "/public/sw.js"
+    },
+    {
+      "src": "^/(manifest\\.webmanifest|robots\\.txt|favicon\\.ico)$",
+      "headers": {
+        "cache-control": "public, max-age=3600"
+      },
+      "dest": "/public/$1"
+    },
     {
       "src": "/(.*)",
       "dest": "server.js"
