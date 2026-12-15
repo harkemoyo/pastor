@@ -10,6 +10,7 @@ const app = require(path.join(ROOT, 'server.js'));
 const { sanitizeRichHtml } = require(path.join(ROOT, 'utils/sanitize-html.js'));
 const { _resetRateLimitsForTests } = require(path.join(ROOT, 'middleware/security.js'));
 const { getAppSecret, LEGACY_DEV_FALLBACK } = require(path.join(ROOT, 'utils/app-secret.js'));
+const notifications = require(path.join(ROOT, 'utils/notifications.js'));
 
 const BACKUP_FILES = [
   'users.json',
@@ -195,8 +196,67 @@ async function run() {
     });
     assert.strictEqual(limited.status, 429);
 
-    console.log('✓ Tier 1 Security suite passed (5/5 checks)');
+    // TEST 6: Signed Email Reset Link delivery (Resend) + single-use /reset-password completion
+    _resetRateLimitsForTests();
+    const origResend = process.env.RESEND_API_KEY;
+    delete process.env.RESEND_API_KEY;
+    const unconfiguredEmailRes = await dispatch('POST', '/forgot-password', {
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ reset_mode: 'email', identifier: 'p1001234' }).toString()
+    });
+    assert.ok(unconfiguredEmailRes.body.includes('not configured'), 'Unconfigured email reset must surface clear guidance instead of false success');
+
+    let capturedResetLink = '';
+    process.env.RESEND_API_KEY = 're_test_key';
+    notifications._setFetchForTests(async (url, opts) => {
+      if (String(url).includes('api.resend.com/emails')) {
+        const parsed = JSON.parse(opts.body);
+        const match = String(parsed.text || '').match(/https?:\/\/[^\s]+\/reset-password\?token=[^\s]+/);
+        if (match) capturedResetLink = match[0];
+        return { ok: true, status: 200, text: async () => '{"id":"msg_1"}' };
+      }
+      return { ok: false, status: 500, text: async () => '' };
+    });
+
+    const emailSentRes = await dispatch('POST', '/forgot-password', {
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ reset_mode: 'email', identifier: 'p1001234' }).toString()
+    });
+    assert.ok(emailSentRes.body.includes('Check Your Email Inbox'), 'Configured email reset must render confirmation');
+    assert.ok(capturedResetLink.includes('/reset-password?token='), 'Resend payload must include signed /reset-password token link');
+
+    const tokenVal = decodeURIComponent(capturedResetLink.split('token=')[1]);
+    const resetGet = await dispatch('GET', `/reset-password?token=${encodeURIComponent(tokenVal)}`);
+    assert.strictEqual(resetGet.status, 200);
+    assert.ok(resetGet.body.includes('completeResetPasswordForm'));
+
+    const resetPost = await dispatch('POST', '/reset-password', {
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        reset_token: tokenVal,
+        new_password: 'EmailResetPass2027',
+        confirm_password: 'EmailResetPass2027'
+      }).toString()
+    });
+    assert.ok(resetPost.body.includes('Password Updated!'), 'Valid email token must reset password');
+
+    const tokenReplay = await dispatch('POST', '/reset-password', {
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        reset_token: tokenVal,
+        new_password: 'ReplayPass2027',
+        confirm_password: 'ReplayPass2027'
+      }).toString()
+    });
+    assert.ok(tokenReplay.body.includes('invalid or has already expired'), 'Email token must burn after single use');
+
+    if (origResend !== undefined) process.env.RESEND_API_KEY = origResend;
+    else delete process.env.RESEND_API_KEY;
+    notifications._setFetchForTests(null);
+
+    console.log('✓ Tier 1 Security suite passed (6/6 checks)');
   } finally {
+    notifications._setFetchForTests(null);
     _resetRateLimitsForTests();
     process.env.NODE_ENV = origNodeEnv || '';
     if (origSecret !== undefined) process.env.SESSION_SECRET = origSecret;

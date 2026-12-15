@@ -30,13 +30,16 @@ function normalizeE164Phone(phone) {
   return '+' + digits;
 }
 
-async function sendEmail({ to, subject, text }) {
+async function sendEmail({ to, subject, text, html }) {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) return { sent: false, status: 'skipped_unconfigured', provider: 'resend' };
   if (!to || !String(to).includes('@')) return { sent: false, status: 'skipped_no_email', provider: 'resend' };
   if (!fetchImpl) return { sent: false, status: 'skipped_no_fetch', provider: 'resend' };
 
   const from = process.env.EMAIL_FROM || 'Pastors LMS <no-reply@ida-africa.org>';
+  const payload = { from, to: [String(to).trim()], subject, text };
+  if (html) payload.html = html;
+
   try {
     const res = await fetchImpl('https://api.resend.com/emails', {
       method: 'POST',
@@ -44,13 +47,17 @@ async function sendEmail({ to, subject, text }) {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ from, to: [String(to).trim()], subject, text })
+      body: JSON.stringify(payload)
     });
     if (!res.ok) {
-      return { sent: false, status: `http_${res.status}`, provider: 'resend' };
+      let detail = '';
+      try { detail = await res.text(); } catch {}
+      console.warn(`[notifications] Resend HTTP ${res.status}:`, detail.slice(0, 200));
+      return { sent: false, status: `http_${res.status}`, error: detail, provider: 'resend' };
     }
     return { sent: true, status: 'sent', provider: 'resend' };
   } catch (err) {
+    console.warn('[notifications] Resend network error:', err.message);
     return { sent: false, status: 'network_error', error: err.message, provider: 'resend' };
   }
 }

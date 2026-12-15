@@ -110,14 +110,75 @@ function verifyAndConsumeResetCode(username, rawCode) {
     return { valid: false, reason: `Invalid reset code. ${MAX_ATTEMPTS - nextAttempts} attempt(s) left.` };
   }
 
-  // Burn immediately on single use
+// Burn immediately on single use
   delete store[key];
   writeLocalJson(STORE_FILE, store);
   return { valid: true };
 }
 
+function createEmailResetToken(username, { email = '', studentName = '' } = {}) {
+  const key = String(username || '').trim().toLowerCase();
+  if (!key) return null;
+
+  const store = pruneExpired(loadStore());
+  const rawToken = crypto.randomBytes(24).toString('base64url');
+  const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+  const now = Date.now();
+  const expiresAt = new Date(now + CODE_TTL_MS).toISOString();
+
+  store[`email:${tokenHash}`] = {
+    type: 'email_token',
+    username: key,
+    email: String(email || '').trim().toLowerCase(),
+    student_name: String(studentName || key).trim(),
+    issued_at: new Date(now).toISOString(),
+    expires_at: expiresAt
+  };
+  writeLocalJson(STORE_FILE, store);
+
+  return { token: rawToken, expires_at: expiresAt, ttlMinutes: 30 };
+}
+
+function peekEmailResetToken(rawToken) {
+  const token = String(rawToken || '').trim();
+  if (!token) return null;
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  const store = pruneExpired(loadStore());
+  const entry = store[`email:${tokenHash}`];
+  if (!entry || entry.type !== 'email_token') return null;
+  return {
+    username: entry.username,
+    email: entry.email,
+    student_name: entry.student_name,
+    expires_at: entry.expires_at
+  };
+}
+
+function verifyAndConsumeEmailResetToken(rawToken) {
+  const token = String(rawToken || '').trim();
+  if (!token) return { valid: false, reason: 'Password reset link is missing or invalid.' };
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  const store = pruneExpired(loadStore());
+  const entry = store[`email:${tokenHash}`];
+  if (!entry || entry.type !== 'email_token') {
+    return { valid: false, reason: 'This password reset link is invalid or has already expired (links are valid for 30 minutes). Please request a new reset email.' };
+  }
+
+  delete store[`email:${tokenHash}`];
+  writeLocalJson(STORE_FILE, store);
+  return {
+    valid: true,
+    username: entry.username,
+    email: entry.email,
+    student_name: entry.student_name
+  };
+}
+
 module.exports = {
   createResetCode,
   getActiveResetCodeMeta,
-  verifyAndConsumeResetCode
+  verifyAndConsumeResetCode,
+  createEmailResetToken,
+  peekEmailResetToken,
+  verifyAndConsumeEmailResetToken
 };

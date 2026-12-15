@@ -7,8 +7,15 @@ const bcrypt = require('bcrypt');
 const { supabase, supabaseAdmin } = require('../config/supabase');
 const { resolveUserCountryCode } = require('../middleware/auth');
 const { createRateLimiter } = require('../middleware/security');
+const crypto = require('crypto');
 const { uploadProfilePictureToStorage } = require('../utils/lms-store');
-const { verifyAndConsumeResetCode } = require('../utils/reset-codes');
+const {
+  verifyAndConsumeResetCode,
+  createEmailResetToken,
+  peekEmailResetToken,
+  verifyAndConsumeEmailResetToken
+} = require('../utils/reset-codes');
+const { sendEmail } = require('../utils/notifications');
 
 const loginLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,
@@ -237,93 +244,8 @@ router.get('/forgot-password', (req, res) => {
   });
 });
 
-// POST /forgot-password (Secure Registrar One-Time Code OR Signed Email Reset Link)
-router.post('/forgot-password', forgotLimiter, async (req, res) => {
-  const resetMode = String(req.body.reset_mode || 'code').trim().toLowerCase();
-  const cleanId = String(req.body.identifier || '').trim().replace(/^@+/, '');
-
-  const renderForgotError = (msg) => res.render('forgot-password', {
-    title: 'Forgot Password | Pastors LMS',
-    error: msg,
-    success: null,
-    identifier: cleanId
-  });
-
-  if (!cleanId) {
-    return renderForgotError('Please enter your registered email address or student username.');
-  }
-
-  const inputLower = cleanId.toLowerCase();
-
-  // Mode B: Signed Email Reset Link via Supabase Auth (non-enumerating response)
-  if (resetMode === 'email') {
-    let targetEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanId) ? inputLower : null;
-    if (!targetEmail) {
-      const localMatch = getUsers().find(u =>
-        (u.username && u.username.toLowerCase() === inputLower) ||
-        (u.student_id && u.student_id.toLowerCase() === inputLower)
-      );
-      if (localMatch && localMatch.email && !['admin', 'super_admin'].includes(localMatch.role)) {
-        targetEmail = localMatch.email;
-      } else if (supabaseAdmin || supabase) {
-        try {
-          const lookupClient = supabaseAdmin || supabase;
-          const { data } = await lookupClient
-            .from('students')
-            .select('email, role')
-            .or(`username.ilike.${cleanId},student_id.ilike.${cleanId}`)
-            .limit(1)
-            .maybeSingle();
-          if (data && data.email && !['admin', 'super_admin'].includes(data.role)) {
-            targetEmail = data.email;
-          }
-        } catch {
-          // keep generic response
-        }
-      }
-    }
-
-    if (supabase && targetEmail) {
-      try {
-        const proto = String(req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http')).split(',')[0].trim();
-        const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000').split(',')[0].trim();
-        await supabase.auth.resetPasswordForEmail(targetEmail, {
-          redirectTo: `${proto}://${host}/login`
-        });
-      } catch (err) {
-        console.warn('Supabase resetPasswordForEmail warning:', err.message);
-      }
-    }
-
-    return res.render('forgot-password', {
-      title: 'Forgot Password | Pastors LMS',
-      error: null,
-      success: {
-        heading: 'Check Your Email Inbox',
-        message: 'If an active student account matches what you entered, a secure password reset link has been sent to your registered email. If you do not use email, message the Registrar on WhatsApp to receive a 1-time reset code.'
-      },
-      identifier: cleanId
-    });
-  }
-
-  // Mode A: Cryptographic Single-Use Registrar Reset Code (30-min TTL, SHA-256 hashed)
-  const cleanCode = String(req.body.reset_code || '').trim();
-  const cleanNewPass = String(req.body.new_password || '').trim();
-  const cleanConfirmPass = String(req.body.confirm_password || '').trim();
-
-  if (!cleanCode) {
-    return renderForgotError('A Registrar One-Time Reset Code is required to reset your password here. Tap WhatsApp below to request a code from the Registrar, or use the Email Reset option.');
-  }
-  if (!cleanNewPass || !cleanConfirmPass) {
-    return renderForgotError('Please enter and confirm your new password.');
-  }
-  if (cleanNewPass.length < 6) {
-    return renderForgotError('Your new password must be at least 6 characters.');
-  }
-  if (cleanNewPass !== cleanConfirmPass) {
-    return renderForgotError('New password and confirmation password do not match.');
-  }
-
+async function findAccountByIdentifier(cleanId) {
+  const inputLower = String(cleanId || '').trim().toLowerCase();
   const users = getUsers();
   const matchedIndex = users.findIndex(u =>
     (u.username && u.username.toLowerCase() === inputLower) ||
@@ -348,27 +270,20 @@ router.post('/forgot-password', forgotLimiter, async (req, res) => {
     }
   }
 
-  const targetAccount = studentRow || localMatched;
-  if (!targetAccount) {
-    return renderForgotError('Invalid reset details. Please check your username/email and Registrar reset code.');
-  }
-  if (['admin', 'super_admin'].includes(targetAccount.role) || (localMatched && ['admin', 'super_admin'].includes(localMatched.role))) {
-    return renderForgotError('For security, administrator passwords cannot be reset through the public form.');
-  }
+  return {
+    users,
+    matchedIndex,
+    localMatched,
+    studentRow,
+    targetAccount: studentRow || localMatched
+  };
+}
 
-  const resolvedKey = targetAccount.username || targetAccount.student_id || inputLower;
-  const codeCheck = verifyAndConsumeResetCode(resolvedKey, cleanCode);
-  if (!codeCheck.valid) {
-    return renderForgotError(codeCheck.reason);
-  }
-
+async function applyNewAccountPassword({ users, matchedIndex, studentRow, targetEmail, pastorName, loginHandle, role = 'student', newPassword }) {
   let resetSucceeded = false;
-  const targetEmail = (studentRow && studentRow.email) || (localMatched && localMatched.email) || (cleanId.includes('@') ? inputLower : null);
-  const pastorName = (studentRow && studentRow.full_name) || (localMatched && localMatched.full_name) || 'Pastor';
-  const loginHandle = resolvedKey;
 
-  if (matchedIndex >= 0) {
-    users[matchedIndex].password = bcrypt.hashSync(cleanNewPass, 10);
+  if (matchedIndex >= 0 && Array.isArray(users)) {
+    users[matchedIndex].password = bcrypt.hashSync(newPassword, 10);
     saveUsersList(users);
     resetSucceeded = true;
   }
@@ -386,16 +301,16 @@ router.post('/forgot-password', forgotLimiter, async (req, res) => {
 
       if (authUserId) {
         const { error: updateErr } = await supabaseAdmin.auth.admin.updateUserById(authUserId, {
-          password: cleanNewPass,
+          password: newPassword,
           email_confirm: true
         });
         if (!updateErr) resetSucceeded = true;
       } else {
         const { data: createdAuth, error: createErr } = await supabaseAdmin.auth.admin.createUser({
           email: targetEmail,
-          password: cleanNewPass,
+          password: newPassword,
           email_confirm: true,
-          app_metadata: { role: 'student' },
+          app_metadata: { role: role || 'student' },
           user_metadata: { full_name: pastorName, username: loginHandle }
         });
         if (!createErr && createdAuth?.user) {
@@ -410,6 +325,182 @@ router.post('/forgot-password', forgotLimiter, async (req, res) => {
     }
   }
 
+  return resetSucceeded;
+}
+
+// POST /forgot-password (Secure Registrar One-Time Code OR Signed Email Reset Link)
+router.post('/forgot-password', forgotLimiter, async (req, res) => {
+  const resetMode = String(req.body.reset_mode || 'code').trim().toLowerCase();
+  const cleanId = String(req.body.identifier || '').trim().replace(/^@+/, '');
+
+  const renderForgotError = (msg) => res.render('forgot-password', {
+    title: 'Forgot Password | Pastors LMS',
+    error: msg,
+    success: null,
+    identifier: cleanId
+  });
+
+  if (!cleanId) {
+    return renderForgotError('Please enter your registered email address or student username.');
+  }
+
+  const inputLower = cleanId.toLowerCase();
+
+  // Mode B: Signed Email Reset Link (Resend primary + Supabase Auth recovery fallback)
+  if (resetMode === 'email') {
+    const accountCtx = await findAccountByIdentifier(cleanId);
+    const { localMatched, studentRow, targetAccount } = accountCtx;
+    const isAdminAccount = Boolean(
+      (targetAccount && ['admin', 'super_admin'].includes(targetAccount.role)) ||
+      (localMatched && ['admin', 'super_admin'].includes(localMatched.role))
+    );
+
+    const targetEmail = !isAdminAccount
+      ? (
+          (targetAccount && targetAccount.email) ||
+          (localMatched && localMatched.email) ||
+          (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanId) ? inputLower : null)
+        )
+      : null;
+
+    const proto = String(req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http')).split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000').split(',')[0].trim();
+    const resetBaseUrl = `${proto}://${host}/reset-password`;
+
+    let emailAttempted = false;
+    let emailDelivered = false;
+    let providerError = '';
+
+    if (targetAccount && targetEmail && !isAdminAccount) {
+      const loginHandle = targetAccount.username || targetAccount.student_id || targetEmail;
+      const pastorName = targetAccount.full_name || loginHandle;
+
+      // 1. Prefer direct Resend delivery using a single-use signed reset token (30-min TTL)
+      if (process.env.RESEND_API_KEY) {
+        emailAttempted = true;
+        const tokenObj = createEmailResetToken(loginHandle, { email: targetEmail, studentName: pastorName });
+        const resetLink = `${resetBaseUrl}?token=${encodeURIComponent(tokenObj.token)}`;
+        const sendRes = await sendEmail({
+          to: targetEmail,
+          subject: 'Pastors LMS — Reset Your Password',
+          text: `Grace and peace ${pastorName},\n\nWe received a request to reset your Pastors LMS password (@${loginHandle}).\n\nOpen this link within 30 minutes to choose a new password:\n${resetLink}\n\nIf you did not request this, you can safely ignore this message.`,
+          html: `<p>Grace and peace <strong>${pastorName}</strong>,</p><p>We received a request to reset your Pastors LMS password (<code>@${loginHandle}</code>).</p><p><a href="${resetLink}" style="display:inline-block;padding:12px 20px;background:#192F47;color:#FFFFFF;text-decoration:none;border-radius:8px;font-weight:bold;">Reset My Password</a></p><p>Or paste this link into your browser (valid for 30 minutes):<br>${resetLink}</p><p>If you did not request this, you can safely ignore this message.</p>`
+        });
+        if (sendRes.sent) {
+          emailDelivered = true;
+        } else {
+          providerError = sendRes.status || 'resend_failed';
+        }
+      }
+
+      // 2. Fall back to Supabase Auth recovery email (ensuring auth user exists first if possible)
+      if (!emailDelivered && (supabase || supabaseAdmin)) {
+        emailAttempted = true;
+        try {
+          if (supabaseAdmin && !studentRow?.auth_user_id) {
+            const { data: listData } = await supabaseAdmin.auth.admin.listUsers({ perPage: 200 });
+            const hasAuth = (listData?.users || []).some(
+              u => u.email && u.email.toLowerCase() === targetEmail.toLowerCase()
+            );
+            if (!hasAuth) {
+              const { data: createdAuth } = await supabaseAdmin.auth.admin.createUser({
+                email: targetEmail,
+                password: crypto.randomBytes(18).toString('base64url'),
+                email_confirm: true,
+                app_metadata: { role: targetAccount.role || 'student' },
+                user_metadata: { full_name: pastorName, username: loginHandle }
+              });
+              if (createdAuth?.user && studentRow?.id) {
+                await supabaseAdmin.from('students').update({ auth_user_id: createdAuth.user.id }).eq('id', studentRow.id);
+              }
+            }
+          }
+
+          if (supabase) {
+            const { error: resetErr } = await supabase.auth.resetPasswordForEmail(targetEmail, {
+              redirectTo: resetBaseUrl
+            });
+            if (!resetErr) {
+              emailDelivered = true;
+            } else {
+              providerError = resetErr.message || 'supabase_reset_failed';
+              console.warn('[forgot-password] Supabase resetPasswordForEmail error:', providerError);
+            }
+          }
+        } catch (err) {
+          providerError = err.message || 'supabase_exception';
+          console.warn('[forgot-password] Supabase reset exception:', providerError);
+        }
+      }
+
+      if (!emailAttempted && !emailDelivered) {
+        return renderForgotError('Automated password reset email is not configured on this server yet. Please tap "Message the Registrar on WhatsApp" in Option 1 above to receive an instant 1-time reset code.');
+      }
+      if (emailAttempted && !emailDelivered) {
+        return renderForgotError(`We could not send the reset email right now (${providerError || 'email service unavailable'}). Please use Option 1 above to get a 1-time reset code from the Registrar on WhatsApp.`);
+      }
+    } else if (!process.env.RESEND_API_KEY && !supabase) {
+      return renderForgotError('Automated password reset email is not configured on this server yet. Please tap "Message the Registrar on WhatsApp" in Option 1 above to receive an instant 1-time reset code.');
+    }
+
+    return res.render('forgot-password', {
+      title: 'Forgot Password | Pastors LMS',
+      error: null,
+      success: {
+        heading: 'Check Your Email Inbox',
+        message: 'If an active account matches what you entered, a secure password reset link has been sent to your registered email (check Spam/Promotions too). If you do not use email, message the Registrar on WhatsApp for a 1-time code.'
+      },
+      identifier: cleanId
+    });
+  }
+
+  // Mode A: Cryptographic Single-Use Registrar Reset Code (30-min TTL, SHA-256 hashed)
+  const cleanCode = String(req.body.reset_code || '').trim();
+  const cleanNewPass = String(req.body.new_password || '').trim();
+  const cleanConfirmPass = String(req.body.confirm_password || '').trim();
+
+  if (!cleanCode) {
+    return renderForgotError('A Registrar One-Time Reset Code is required to reset your password here. Tap WhatsApp below to request a code from the Registrar, or use the Email Reset option.');
+  }
+  if (!cleanNewPass || !cleanConfirmPass) {
+    return renderForgotError('Please enter and confirm your new password.');
+  }
+  if (cleanNewPass.length < 6) {
+    return renderForgotError('Your new password must be at least 6 characters.');
+  }
+  if (cleanNewPass !== cleanConfirmPass) {
+    return renderForgotError('New password and confirmation password do not match.');
+  }
+
+  const accountCtx = await findAccountByIdentifier(cleanId);
+  const { users, matchedIndex, localMatched, studentRow, targetAccount } = accountCtx;
+  if (!targetAccount) {
+    return renderForgotError('Invalid reset details. Please check your username/email and Registrar reset code.');
+  }
+  if (['admin', 'super_admin'].includes(targetAccount.role) || (localMatched && ['admin', 'super_admin'].includes(localMatched.role))) {
+    return renderForgotError('For security, administrator passwords cannot be reset through the public form.');
+  }
+
+  const resolvedKey = targetAccount.username || targetAccount.student_id || inputLower;
+  const codeCheck = verifyAndConsumeResetCode(resolvedKey, cleanCode);
+  if (!codeCheck.valid) {
+    return renderForgotError(codeCheck.reason);
+  }
+
+  const targetEmail = (studentRow && studentRow.email) || (localMatched && localMatched.email) || (cleanId.includes('@') ? inputLower : null);
+  const pastorName = (studentRow && studentRow.full_name) || (localMatched && localMatched.full_name) || 'Pastor';
+  const loginHandle = resolvedKey;
+  const resetSucceeded = await applyNewAccountPassword({
+    users,
+    matchedIndex,
+    studentRow,
+    targetEmail,
+    pastorName,
+    loginHandle,
+    role: targetAccount.role || 'student',
+    newPassword: cleanNewPass
+  });
+
   if (!resetSucceeded) {
     return renderForgotError('Could not update your password right now. Please contact the Registrar for assistance.');
   }
@@ -420,6 +511,111 @@ router.post('/forgot-password', forgotLimiter, async (req, res) => {
     success: {
       heading: 'Password Updated!',
       message: `Your password for ${pastorName} (${loginHandle}) has been updated. Your one-time code has been burned and you can sign in now.`
+    },
+    identifier: loginHandle
+  });
+});
+
+// GET /reset-password (Landing page from Resend Email link OR Supabase Recovery redirect)
+router.get('/reset-password', (req, res) => {
+  const token = String(req.query.token || '').trim();
+  let error = null;
+  if (token && !peekEmailResetToken(token)) {
+    error = 'This password reset link is invalid or has already expired (links last 30 minutes). Please request a new reset link.';
+  }
+  res.render('reset-password', {
+    title: 'Set New Password | Pastors LMS',
+    token,
+    error,
+    success: null,
+    identifier: ''
+  });
+});
+
+// POST /reset-password (Complete password reset using signed email token or verified Supabase recovery token)
+router.post('/reset-password', forgotLimiter, async (req, res) => {
+  const resetToken = String(req.body.reset_token || '').trim();
+  const supaAccessToken = String(req.body.supabase_access_token || '').trim();
+  const cleanNewPass = String(req.body.new_password || '').trim();
+  const cleanConfirmPass = String(req.body.confirm_password || '').trim();
+
+  const renderResetErr = (msg) => res.render('reset-password', {
+    title: 'Set New Password | Pastors LMS',
+    token: resetToken,
+    error: msg,
+    success: null,
+    identifier: ''
+  });
+
+  if (!cleanNewPass || !cleanConfirmPass) {
+    return renderResetErr('Please enter and confirm your new password.');
+  }
+  if (cleanNewPass.length < 6) {
+    return renderResetErr('Your new password must be at least 6 characters.');
+  }
+  if (cleanNewPass !== cleanConfirmPass) {
+    return renderResetErr('New password and confirmation password do not match.');
+  }
+
+  let verifiedIdentifier = null;
+  let verifiedEmail = null;
+
+  if (resetToken) {
+    const check = verifyAndConsumeEmailResetToken(resetToken);
+    if (!check.valid) {
+      return renderResetErr(check.reason);
+    }
+    verifiedIdentifier = check.username || check.email;
+    verifiedEmail = check.email;
+  } else if (supaAccessToken && (supabaseAdmin || supabase)) {
+    try {
+      const client = supabaseAdmin || supabase;
+      const { data, error } = await client.auth.getUser(supaAccessToken);
+      if (error || !data?.user?.email) {
+        return renderResetErr('Your recovery session expired. Please request a new password reset email.');
+      }
+      verifiedEmail = data.user.email.toLowerCase();
+      verifiedIdentifier = verifiedEmail;
+    } catch {
+      return renderResetErr('Unable to verify recovery session. Please request a new reset email.');
+    }
+  } else {
+    return renderResetErr('Your reset link is missing or expired. Please request a new password reset link.');
+  }
+
+  const accountCtx = await findAccountByIdentifier(verifiedIdentifier || verifiedEmail);
+  const { users, matchedIndex, localMatched, studentRow, targetAccount } = accountCtx;
+  if (!targetAccount) {
+    return renderResetErr('Account not found. Please contact the Registrar for help.');
+  }
+  if (['admin', 'super_admin'].includes(targetAccount.role) || (localMatched && ['admin', 'super_admin'].includes(localMatched.role))) {
+    return renderResetErr('For security, administrator passwords cannot be reset through the public form.');
+  }
+
+  const loginHandle = targetAccount.username || targetAccount.student_id || verifiedEmail;
+  const pastorName = targetAccount.full_name || loginHandle;
+  const ok = await applyNewAccountPassword({
+    users,
+    matchedIndex,
+    studentRow,
+    targetEmail: verifiedEmail || targetAccount.email,
+    pastorName,
+    loginHandle,
+    role: targetAccount.role || 'student',
+    newPassword: cleanNewPass
+  });
+
+  if (!ok) {
+    return renderResetErr('Could not save your new password right now. Please contact the Registrar.');
+  }
+
+  return res.render('reset-password', {
+    title: 'Password Updated | Pastors LMS',
+    token: '',
+    error: null,
+    success: {
+      heading: 'Password Updated!',
+      message: `Your password for ${pastorName} (@${loginHandle}) has been updated. You can sign in now.`
     },
     identifier: loginHandle
   });
